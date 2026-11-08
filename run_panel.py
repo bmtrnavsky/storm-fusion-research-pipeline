@@ -68,19 +68,34 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from citations import CitationError, require_clean, verify_citations
-from panel import (
-    JUDGE_DEFAULT_MAX_TOKENS,
-    MIN_JUDGE_MAX_TOKENS,
-    SEAT_SCHEMA,
-    PanelError,
-    _judge_prompt,
-    _seat_prompt,
-    parse_panel_json,
-    resolve_budgets,
-    validate_judge_panel,
-)
-from retrieval import RetrievalError, compose_query, make_retriever
+if __package__:
+    from .citations import CitationError, require_clean, verify_citations
+    from .panel import (
+        JUDGE_DEFAULT_MAX_TOKENS,
+        MIN_JUDGE_MAX_TOKENS,
+        SEAT_SCHEMA,
+        PanelError,
+        _judge_prompt,
+        _seat_prompt,
+        parse_panel_json,
+        resolve_budgets,
+        validate_judge_panel,
+    )
+    from .retrieval import RetrievalError, compose_query, make_retriever
+else:  # run as a script (python run_panel.py) or imported top-level by tests
+    from citations import CitationError, require_clean, verify_citations
+    from panel import (
+        JUDGE_DEFAULT_MAX_TOKENS,
+        MIN_JUDGE_MAX_TOKENS,
+        SEAT_SCHEMA,
+        PanelError,
+        _judge_prompt,
+        _seat_prompt,
+        parse_panel_json,
+        resolve_budgets,
+        validate_judge_panel,
+    )
+    from retrieval import RetrievalError, compose_query, make_retriever
 
 JSON_HINT = (
     "\n\nReturn ONLY one JSON object, with no prose and no code fences, matching this "

@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.6.2-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.3-orange.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-261%20passing-brightgreen.svg)](tests)
 
 A grounded AI research panel: one question, several seats, one judge, one human.

@@ -11,8 +11,12 @@ import json
 import logging
 from typing import Any
 
-from citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
-from retrieval import RetrievalError, compose_query, make_retriever
+if __package__:
+    from .citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    from .retrieval import RetrievalError, compose_query, make_retriever
+else:  # imported as a top-level module (pytest, run_panel.py, ad-hoc scripts)
+    from citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    from retrieval import RetrievalError, compose_query, make_retriever
 
 logger = logging.getLogger(__name__)
 

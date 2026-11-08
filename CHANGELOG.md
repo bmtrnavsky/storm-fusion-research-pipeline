@@ -2,6 +2,15 @@
 
 All notable changes to this project. Newest first.
 
+## 0.6.3 (2026-11-08)
+
+Packaging fix. Installed as a Hermes plugin, the package imported `citations`,
+`panel`, and `retrieval` as bare top-level modules and failed registration with
+`No module named 'citations'`. `panel.py` and `run_panel.py` now import
+package-relative when loaded as a package and fall back to top-level imports when
+run as scripts or from the test suite, the same pattern `__init__.py` already used.
+0.6.2 shipped this defect. 261 tests green.
+
 ## 0.6.2 (2026-11-08)
 
 Release of everything built since 0.6.1. Live runs now compose each seat query
