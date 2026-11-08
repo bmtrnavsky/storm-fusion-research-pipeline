@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.6.1-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.2-orange.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-261%20passing-brightgreen.svg)](tests)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -13,7 +13,7 @@ You pick the engine every run. No hardcoded models.
 This multi-model research panel grounds every seat in retrieved sources, cited as
 `[S#]`. The built-in AI citation verifier guards your words with quote-level
 grounding, checking each marker, URL, and quoted passage against retrieved
-sources before you see the report. It advises. You decide.
+sources before you see the report. A failing report stops; you decide what it means.
 
 Inspired by: Shao et al., NAACL 2024 -- "Assisting in Writing Wikipedia-like Articles
 from Scratch with Large Language Models". This is not a STORM implementation.
@@ -86,7 +86,9 @@ seat gets the top `--top-k` sources (default 5), and results are cached on disk
 Each seat's query is a search string, not the panel prose: the topic first, then the words
 that make that seat distinct, inside a hard character budget (`retrieval.compose_query`).
 
-## Your quote-grounding advisor
+## What the verifier enforces
+
+This is your quote-grounding advisor, and this is exactly what it enforces.
 
 Every run with retrieval on is checked before you see it. Each `[S#]` marker
 resolves to a retrieved source, each URL comes from the retrieved set, and each
@@ -97,9 +99,11 @@ locators, markdown emphasis around URLs, and dash spelling variants all resolve
 to the source the model meant. A `[example]`-marked passage reads as the seat's
 own illustration, not a source claim.
 
-The verifier advises on grounding and never overrules your judgment. It holds
-precision and recall at 1.0 on a closed labeled ledger plus an independent
-held-out set from another domain. Seats report, the judge weighs, you decide.
+The verifier decides whether a report is grounded; you decide what it means. A seat
+report that fails these checks raises `CitationError` naming the seat and every
+mismatch, and the run fails closed instead of handing you the report. The verifier
+holds precision and recall at 1.0 on a closed labeled ledger plus an independent
+held-out set from another domain.
 
 ## The three modes
 

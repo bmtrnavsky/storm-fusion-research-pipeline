@@ -2,6 +2,15 @@
 
 All notable changes to this project. Newest first.
 
+## 0.6.2 (2026-11-08)
+
+Release of everything built since 0.6.1. Live runs now compose each seat query
+topic-first through `retrieval.compose_query`, and a marker wrapped in brackets or
+parentheses (`([S1])`) range-checks as the marker it is instead of failing on
+delimiters alone. README leads with the verifier as advisor, keeps the install and
+enforcement contract the label tests pin, and states the fail-closed rule: a seat
+report that fails grounding raises `CitationError`. 261 tests green.
+
 ## 0.6.1 (2026-11-04)
 
 Tighter quote grounding in the verifier: dash spelling variants resolve to one word,
