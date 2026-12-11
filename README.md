@@ -28,6 +28,11 @@ The skill loads namespaced as `storm-fusion-research:storm-fusion-research`. Mod
 2 need no keys. Mode 3 needs one fanout engine (OpenRouter Fusion or Hermes MoA) and a
 lineup you choose.
 
+**Not on Hermes?** Nothing in the method needs it. [docs/use-without-hermes.md](docs/use-without-hermes.md)
+covers the copy-paste prompts and `run_panel.py` against any OpenAI-compatible endpoint;
+[docs/use-in-other-tools.md](docs/use-in-other-tools.md) covers Claude Code, Codex, OpenCode,
+OpenWork, and Pi.
+
 One-time consent for per-call model picks:
 
 ```yaml
