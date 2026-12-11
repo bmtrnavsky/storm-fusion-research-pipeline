@@ -216,6 +216,19 @@ the number of experts.
 - Mixture of Agents: [Hermes MoA docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/mixture-of-agents)
 - This repo: [bmtrnavsky/storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline)
 
+## More in this suite
+
+Four public MIT projects, each usable on its own:
+
+| Project | What it gives you |
+|---|---|
+| [storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline) | This repo: multi-model research panel, seats retrieve and cite, a verifier checks every quote, a human holds the gates. |
+| [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis) | Data analysis that shows its work: the question is locked before the data opens, evidence is append-only, a fresh reviewer checks it. |
+| [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
+| [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
+
+_README checked 2026-12-11: install command, in-repo doc links, and all external links resolve (six of six returned 200). Test counts are not re-verified by this check._
+
 ## License
 
 MIT
