@@ -6,6 +6,7 @@
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.6.3-orange.svg)](CHANGELOG.md)
 [![Tests](https://img.shields.io/badge/tests-261%20passing-brightgreen.svg)](tests)
+[![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
 You pick the engine every run. No hardcoded models.
