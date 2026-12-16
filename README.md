@@ -234,6 +234,10 @@ Four public MIT projects, each usable on its own:
 
 _README checked 2026-12-11: install command, in-repo doc links, and all external links resolve (six of six returned 200). Test counts are not re-verified by this check._
 
+## Built by
+
+The STORM Research Panel was built by [Brad Trnavsky](https://bradtrnavsky.com), an operations leader and solutions architect who designs AI systems that hold up in real operations. The [project page on bradtrnavsky.com](https://bradtrnavsky.com/projects/storm/) tells the story behind it, including how it evolved and why each design choice was made, and the rest of my open-source work is on the [Projects page](https://bradtrnavsky.com/projects/).
+
 ## License
 
 MIT
