@@ -5,18 +5,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.6.3-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-261%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-282%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
 You pick the engine every run. No hardcoded models.
 
-This multi-model research panel grounds every seat in retrieved sources, cited as
-`[S#]`. The built-in AI citation verifier guards your words with quote-level
-grounding, checking each marker, URL, and quoted passage against retrieved
-sources before you see the report. A failing report stops; you decide what it means.
+Every seat's answer is grounded in retrieved sources and cited as `[S#]`. Before
+you see the report, the built-in citation verifier checks every marker, URL, and
+quoted passage against those sources, at the quote level. A seat that fails the
+check stops the run. You decide what it means.
 
-Inspired by: Shao et al., NAACL 2024 -- "Assisting in Writing Wikipedia-like Articles
+Inspired by: Shao et al., NAACL 2024, "Assisting in Writing Wikipedia-like Articles
 from Scratch with Large Language Models". This is not a STORM implementation.
 
 ## Install
@@ -94,16 +94,15 @@ that make that seat distinct, inside a hard character budget (`retrieval.compose
 
 ## What the verifier enforces
 
-This is your quote-grounding advisor, and this is exactly what it enforces.
+What every retrieval run is checked for:
 
 Every run with retrieval on is checked before you see it. Each `[S#]` marker
 resolves to a retrieved source, each URL comes from the retrieved set, and each
 quoted passage is word-aligned to retrieved text.
 
-The verifier reads the way models actually write, so varied marker spacing, page
-locators, markdown emphasis around URLs, and dash spelling variants all resolve
-to the source the model meant. A `[example]`-marked passage reads as the seat's
-own illustration, not a source claim.
+Marker spacing, page locators, markdown emphasis around URLs, and dash spelling
+variants all resolve to the source the model meant. A `[example]`-marked passage
+reads as the seat's own illustration, not a source claim.
 
 The verifier decides whether a report is grounded; you decide what it means. A seat
 report that fails these checks raises `CitationError` naming the seat and every
@@ -140,8 +139,24 @@ fans out across the lineup, and each slot can fan out again inside the engine. C
 seats x 4 slots per run; `--dry-run` prints the plan and the call count. See
 `PANEL-SPEC.md` for the cost math.
 
-The orchestrator sizes the panel to the problem: a societal issue gets up to a dozen
-seats, a broken deploy gets two (design and engineering). You approve or amend the cast.
+## Sizing the panel
+
+A storm can be as small as 2 POV on 1 model, with 1 judge on a different model.
+That is the floor, and it is the right size for a narrow, low-stakes question.
+
+From there, size to the importance of the call:
+
+| Panel | Use when |
+|---|---|
+| 2 POV x 1 model, judge on another model | narrow question, low stakes |
+| 3-4 POV x 2 models | the usual working panel |
+| 4 POV x 4 models | the call matters |
+| 8 POV x 4 models | the big ones; we have run this, and the cap is 12 x 4 |
+
+More POV adds angles. More models adds independence. Keep the judge on a different
+model from the seats when you can: a family grading its own output tends to agree
+with it. Cost is seats x models calls plus one judge; `--dry-run` prints the count.
+You approve or amend the cast.
 
 ## Architecture
 
@@ -185,8 +200,8 @@ with weighted contradictions; you make the call.
 ## Run it without Hermes
 
 The prompts work anywhere. Paste them into any chat assistant, or run `run_panel.py`
-against any OpenAI-compatible endpoint for real multi-model fanout -- standard library
-only, `--dry-run` to preview.
+against any OpenAI-compatible endpoint for real multi-model fanout. Standard library
+only; `--dry-run` to preview.
 
 ```bash
 python run_panel.py --dry-run --panel panel.json --model <model>
@@ -233,7 +248,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-11: install command, in-repo doc links, and all external links resolve (six of six returned 200). Test counts are not re-verified by this check._
+_README checked 2026-12-21: install command and in-repo doc links. Test count is the pytest run on 2026-12-21 (282 passed)._
 
 ## Built by
 
