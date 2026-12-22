@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import http.server
 import json
+import threading
+from contextlib import contextmanager
 
 import pytest
 
 from retrieval import (
     CachedRetriever,
+    DuckDuckGoRetriever,
     HttpSearchRetriever,
     RetrievalError,
     Source,
+    _loopback,
     make_retriever,
     normalize_url,
 )
@@ -180,3 +185,161 @@ def test_make_retriever_requires_url():
 
 def test_normalize_url():
     assert normalize_url("HTTPS://Example.Test/a/?b=1#frag") == "https://example.test/a/?b=1"
+
+
+@contextmanager
+def _redirect_pair():
+    """Spin up two loopback servers where origin redirects every request to target."""
+    hits = {"origin": 0, "target": 0}
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def _handle(self):
+            length = int(self.headers.get("Content-Length", 0))
+            if length:
+                self.rfile.read(length)
+            hits["target"] += 1
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = _handle
+        do_POST = _handle
+
+        def log_message(self, *args):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_url = f"http://127.0.0.1:{target.server_address[1]}/steal"
+
+    class OriginHandler(http.server.BaseHTTPRequestHandler):
+        def _handle(self):
+            length = int(self.headers.get("Content-Length", 0))
+            if length:
+                self.rfile.read(length)
+            hits["origin"] += 1
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = _handle
+        do_POST = _handle
+
+        def log_message(self, *args):
+            pass
+
+    origin = http.server.HTTPServer(("127.0.0.1", 0), OriginHandler)
+    origin_url = f"http://127.0.0.1:{origin.server_address[1]}/search"
+
+    threads = [
+        threading.Thread(target=origin.serve_forever, daemon=True),
+        threading.Thread(target=target.serve_forever, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    try:
+        yield origin_url, hits
+    finally:
+        for srv in (origin, target):
+            srv.shutdown()
+            srv.server_close()
+        for t in threads:
+            t.join(timeout=2)
+
+
+@pytest.mark.parametrize(
+    ("provider", "header_key", "expected_val"),
+    [
+        ("searx", "Authorization", "Bearer secret-key"),
+        ("brave", "X-subscription-token", "secret-key"),
+    ],
+)
+def test_http_retriever_sends_api_key_as_unredirected_header(provider, header_key, expected_val):
+    payload = {"results": [{"title": "T", "url": "https://example.test/1", "content": "c"}]}
+    captured = {}
+
+    class Resp:
+        def read(self):
+            return json.dumps(payload).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Opener:
+        def open(self, req, timeout=None):
+            captured["headers"] = dict(req.headers)
+            captured["unredirected"] = dict(req.unredirected_hdrs)
+            return Resp()
+
+    r = HttpSearchRetriever("https://search.example.test", provider=provider, api_key="secret-key", opener=Opener())
+    r.search("q")
+
+    assert header_key not in captured["headers"]
+    assert captured["unredirected"][header_key] == expected_val
+
+
+def test_http_retriever_refuses_redirects():
+    with _redirect_pair() as (origin_url, hits):
+        r = HttpSearchRetriever(origin_url, provider="searx", api_key="secret-key")
+        with pytest.raises(RetrievalError, match="302") as exc:
+            r.search("q")
+
+    assert "redirect" in str(exc.value).lower()
+    assert hits["origin"] == 1
+    assert hits["target"] == 0
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["localhost", "LOCALHOST", "127.0.0.1", "127.0.0.2", "::1"],
+)
+def test_loopback_accepts_actual_loopback_hosts(host):
+    assert _loopback(host) is True
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        "127.example.com",
+        "127.0.0.1.example.com",
+        "localhost.example.com",
+        "8.8.8.8",
+        "example.com",
+    ],
+)
+def test_loopback_rejects_non_loopback_names(host):
+    assert _loopback(host) is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127.example.com", "http://127.0.0.1.example.com", "http://localhost.example.com"],
+)
+def test_plain_http_rejects_spoofed_loopback_names(url):
+    with pytest.raises(RetrievalError):
+        HttpSearchRetriever(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"],
+)
+def test_plain_http_allows_real_loopback_hosts(url):
+    r = HttpSearchRetriever(url)
+    assert r.url == url
+
+
+def test_ddg_retriever_refuses_redirects():
+    with _redirect_pair() as (origin_url, hits):
+        r = DuckDuckGoRetriever(endpoint=origin_url, max_attempts=3, sleep=lambda _: None)
+        with pytest.raises(RetrievalError, match="302") as exc:
+            r.search("q")
+
+    assert "redirect" in str(exc.value).lower()
+    assert hits["origin"] == 1
+    assert hits["target"] == 0

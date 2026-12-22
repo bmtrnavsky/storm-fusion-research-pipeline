@@ -19,6 +19,7 @@ retriever at an arbitrary host:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -206,7 +207,28 @@ class CachedRetriever:
 
 
 def _loopback(host: str) -> bool:
-    return host in {"localhost", "127.0.0.1", "::1"} or host.startswith("127.")
+    """True for localhost / 127.x / ::1 (anything else counts as remote)."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects instead of replaying the request (and any key) elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            newurl,
+            code,
+            f"Refusing redirect ({code}) to {newurl}",
+            headers,
+            fp,
+        )
 
 
 class HttpSearchRetriever:
@@ -237,13 +259,18 @@ class HttpSearchRetriever:
         req = urllib.request.Request(self._build_url(query, top_k), method="GET")
         if self.api_key:
             header = "X-Subscription-Token" if self.provider == "brave" else "Authorization"
-            req.add_header(header, self.api_key if self.provider == "brave" else f"Bearer {self.api_key}")
-        opener = self._opener or urllib.request.build_opener()
+            # Unredirected: sent on the first request, never forwarded elsewhere.
+            # Belt and braces with _NoRedirect below, which refuses redirects outright.
+            req.add_unredirected_header(
+                header, self.api_key if self.provider == "brave" else f"Bearer {self.api_key}"
+            )
+        opener = self._opener or urllib.request.build_opener(_NoRedirect)
         try:
             with opener.open(req, timeout=self.timeout) as resp:
                 data = json.load(resp)
         except urllib.error.HTTPError as exc:
-            raise RetrievalError(f"search HTTP {exc.code} from {self.url}") from None
+            detail = f": {exc.msg}" if exc.msg else ""
+            raise RetrievalError(f"search HTTP {exc.code} from {self.url}{detail}") from None
         except urllib.error.URLError as exc:
             raise RetrievalError(f"search unreachable: {exc.reason}") from None
         except ValueError as exc:
@@ -332,13 +359,14 @@ class DuckDuckGoRetriever:
         raise RetrievalError(last)
 
     def _fetch(self, req) -> str:
-        opener = self._opener or urllib.request.build_opener()
+        opener = self._opener or urllib.request.build_opener(_NoRedirect)
         try:
             with opener.open(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
+            detail = f": {exc.msg}" if exc.msg else ""
             raise _RetryableSearch(
-                f"search HTTP {exc.code} from duckduckgo",
+                f"search HTTP {exc.code} from duckduckgo{detail}",
                 retryable=exc.code in self.RETRYABLE_STATUS,
             ) from None
         except urllib.error.URLError as exc:
