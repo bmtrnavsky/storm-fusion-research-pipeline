@@ -148,10 +148,10 @@ From there, size to the importance of the call:
 
 | Panel | Use when |
 |---|---|
-| 2 POV x 1 model, judge on another model | narrow question, low stakes |
-| 3-4 POV x 2 models | the usual working panel |
-| 4 POV x 4 models | the call matters |
-| 8 POV x 4 models | the big ones; we have run this, and the cap is 12 x 4 |
+| 2 POV x 1 model, judge on another model | a narrow, low-stakes question; you want a second angle and an independent read |
+| 3-4 POV x 2 models | the usual working panel; a decision or claim where one model's blind spots are the risk |
+| 4 POV x 4 models | a call that matters: strategy, money, a public claim |
+| 8 POV x 4 models | a big, many-sided call where a missed angle is expensive; cap 12 x 4 |
 
 More POV adds angles. More models adds independence. Keep the judge on a different
 model from the seats when you can: a family grading its own output tends to agree
