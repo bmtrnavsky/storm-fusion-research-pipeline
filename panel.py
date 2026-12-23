@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any
 
 if __package__:
@@ -32,6 +34,72 @@ class PanelError(RuntimeError):
     def __init__(self, message: str, code: str = "panel_error"):
         super().__init__(message)
         self.code = code
+
+
+_SEARCH_KEY_ENV = "STORM_SEARCH_API_KEY"
+
+
+def _scoped_env(name: str, default: str = "") -> str:
+    """Profile-scoped env/.env read for the plugin path (never a bare os.environ).
+
+    In a gateway the host installs a profile secret scope: ``get_secret`` answers
+    from this profile's scope and fails closed without one while multiplexing.
+    Off the host (standalone, tests) it falls back to ``os.environ`` like the
+    standalone runner always did.
+    """
+    try:
+        from agent.secret_scope import UnscopedSecretError, get_secret
+    except ImportError:
+        return os.environ.get(name, default)
+    try:
+        value = get_secret(name, default)
+    except UnscopedSecretError:
+        return default
+    return default if value is None else value
+
+
+def _search_setting(ctx: Any, key: str, env_name: str) -> str | None:
+    """Per-profile plugin setting first, then this profile's scoped env value."""
+    value = ""
+    get_config = getattr(ctx, "get_config", None)
+    if callable(get_config):
+        value = get_config(key) or ""
+    value = str(value).strip() or _scoped_env(env_name).strip()
+    return value or None
+
+
+def _search_cache_dir(ctx: Any) -> Path | None:
+    """Search cache inside this profile's plugin data folder, not Hermes's CWD."""
+    data_dir = getattr(getattr(ctx, "state", None), "data_dir", None)
+    if not data_dir:
+        return None
+    return Path(data_dir) / "search-cache"
+
+
+def _finish_reason(result: Any) -> str | None:
+    """Completion stop reason, from the attribute or the host audit dict."""
+    reason = getattr(result, "finish_reason", None)
+    if reason is None:
+        audit = getattr(result, "audit", None)
+        if isinstance(audit, dict):
+            reason = audit.get("finish_reason") or audit.get("stop_reason")
+    return reason
+
+
+def _was_truncated(result: Any, cap: Any) -> bool:
+    """True when a seat or judge call was cut off by its token budget.
+
+    ``finish_reason`` is authoritative where the host exposes it. Hermes's
+    ``PluginLlmCompleteResult`` has no such attribute, so when it is absent an
+    output token count at the cap we passed counts as cut off too.
+    """
+    reason = _finish_reason(result)
+    if reason == "length":
+        return True
+    if reason is not None or not isinstance(cap, int):
+        return False
+    output_tokens = getattr(getattr(result, "usage", None), "output_tokens", None)
+    return isinstance(output_tokens, int) and output_tokens >= cap
 
 
 def resolve_budgets(max_tokens, judge_max_tokens) -> tuple[int | None, int]:
@@ -318,7 +386,12 @@ def make_panel_handler(ctx: Any):
         retrieval_flag = args.get("retrieval")
         if retriever is None and retrieval_flag:
             try:
-                retriever = make_retriever()
+                retriever = make_retriever(
+                    provider=_search_setting(ctx, "search_provider", "STORM_SEARCH_PROVIDER"),
+                    url=_search_setting(ctx, "search_url", "STORM_SEARCH_URL"),
+                    api_key=_scoped_env(_SEARCH_KEY_ENV),
+                    cache_dir=_search_cache_dir(ctx),
+                )
             except RetrievalError as exc:
                 return json.dumps(
                     {"success": False, "error": str(exc), "code": exc.code}
@@ -385,7 +458,7 @@ def make_panel_handler(ctx: Any):
                         max_tokens=max_tokens,
                         purpose="storm-fusion-research.run_seat",
                     )
-                    if getattr(result, "finish_reason", None) == "length":
+                    if _was_truncated(result, max_tokens):
                         raise PanelError(
                             f"seat '{seat['name']}' was cut off by max_tokens; "
                             "raise max_tokens and rerun",
@@ -424,7 +497,7 @@ def make_panel_handler(ctx: Any):
                 max_tokens=judge_max_tokens,
                 purpose="storm-fusion-research.judge",
             )
-            if getattr(judged, "finish_reason", None) == "length":
+            if _was_truncated(judged, judge_max_tokens):
                 raise PanelError(
                     "judge was cut off by judge_max_tokens; raise judge_max_tokens "
                     "and rerun (nothing was accepted)",

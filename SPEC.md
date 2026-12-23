@@ -1,4 +1,4 @@
-# STORM Panel Spec: Grounded AI Research Panel with AI Citation Verifier (v0.6.3)
+# STORM Panel Spec: Grounded AI Research Panel with AI Citation Verifier (v0.6.4)
 
 Human-gated perspective panel. One question, several seats, one judge, one human.
 Stanford STORM asks how to write the article; this multi-model research panel asks

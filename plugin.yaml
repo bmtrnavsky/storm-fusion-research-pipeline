@@ -1,5 +1,5 @@
 name: storm-fusion-research
-version: 0.6.3
+version: 0.6.4
 description: "Human-gated perspective-panel research: seats retrieve, cite, and verify before the judge runs"
 author: Brad Trnavsky
 license: MIT
@@ -9,3 +9,21 @@ provides_tools:
   - storm_run_panel
 capabilities:
   - llm.model_override
+  - llm.provider_override
+config_schema:
+  search_provider:
+    type: str
+    required: false
+    label: Search provider
+    description: "searx | brave | ddg. Empty falls back to this profile's STORM_SEARCH_PROVIDER, else retrieval stays off."
+  search_url:
+    type: str
+    required: false
+    label: Search endpoint URL
+    description: "SearXNG base URL or Brave endpoint (https). Empty falls back to this profile's STORM_SEARCH_URL."
+  search_api_key:
+    type: secret
+    required: false
+    env: STORM_SEARCH_API_KEY
+    label: Search API key
+    description: "Brave only. Stored in this profile's .env as STORM_SEARCH_API_KEY."

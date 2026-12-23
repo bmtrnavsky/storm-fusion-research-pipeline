@@ -4,8 +4,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.6.3-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-282%20passing-brightgreen.svg)](tests)
+[![Version](https://img.shields.io/badge/version-0.6.4-orange.svg)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -77,17 +77,31 @@ Result: the associate flagged flow and layout, the supervisor ran the capacity m
 the judge recommended the station only with handoff fixes after validating peak demand.
 Seats report, judge weighs, you decide.
 
-Turn on retrieval for the same run:
+Turn on retrieval for the same run. Settings are per profile:
 
 ```bash
-export STORM_SEARCH_PROVIDER=searx                       # searx | brave | ddg
-export STORM_SEARCH_URL=https://search.example.com       # SearXNG base or Brave endpoint
-export STORM_SEARCH_API_KEY=...                          # Brave only
+hermes plugins settings storm-fusion-research
 ```
 
-`--retrieval auto` (the default) turns retrieval on as soon as a provider is set. Each
-seat gets the top `--top-k` sources (default 5), and results are cached on disk
-(`.storm-cache`) so a repeated query costs one search.
+or in the profile's `config.yaml`:
+
+```yaml
+plugins:
+  entries:
+    storm-fusion-research:
+      settings:
+        search_provider: searx          # searx | brave | ddg
+        search_url: https://search.example.com   # SearXNG base or Brave endpoint
+```
+
+The Brave key is the secret setting `search_api_key`, saved to this profile's `.env`
+as `STORM_SEARCH_API_KEY` and read through the profile secret scope. The provider
+and URL fall back to this profile's `STORM_SEARCH_PROVIDER` / `STORM_SEARCH_URL`
+when the setting is empty; the standalone `run_panel.py` keeps reading the plain
+environment. `--retrieval auto` (the default) turns retrieval on as soon as a provider
+is set. Each seat gets the top `--top-k` sources (default 5), and results are cached
+in this profile's plugin data folder (`plugin-data/.../search-cache`) so a repeated
+query costs one search.
 
 Each seat's query is a search string, not the panel prose: the topic first, then the words
 that make that seat distinct, inside a hard character budget (`retrieval.compose_query`).
@@ -248,7 +262,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-21: install command and in-repo doc links. Test count is the pytest run on 2026-12-21 (282 passed)._
+_README checked 2026-12-23: install command and in-repo doc links. Test count is the pytest run on 2026-12-23 (287 passed)._
 
 ## Built by
 

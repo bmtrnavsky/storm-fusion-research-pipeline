@@ -2,6 +2,19 @@
 
 All notable changes to this project. Newest first.
 
+## 0.6.4 (2026-12-23)
+
+Catalog review follow-up (NousResearch/hermes-agent#173437). Search credentials
+now resolve per profile: the plugin path reads `STORM_SEARCH_API_KEY` through
+`agent.secret_scope.get_secret` instead of `os.environ`, and the search provider
+and address come from the plugin's settings (`search_provider`, `search_url`)
+with this profile's scoped env as fallback. `plugin.yaml` declares those settings
+(the key as an optional secret) plus `llm.provider_override` next to
+`llm.model_override`. The search cache moves into the profile's plugin data
+folder instead of `.storm-cache` in the working directory. Truncation checks no
+longer rely on a `finish_reason` attribute Hermes results do not carry: an output
+token count at the passed cap counts as cut off too. 287 tests green.
+
 ## 0.6.3 (2026-11-08)
 
 Packaging fix. Installed as a Hermes plugin, the package imported `citations`,
