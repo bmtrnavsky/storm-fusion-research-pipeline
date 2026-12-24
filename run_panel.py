@@ -85,7 +85,7 @@ import uuid
 
 if __package__:
     from . import brief as pov
-    from .parallel import CallTimeout, Clock, bounded, check_parallel, run_jobs
+    from .parallel import CallTimeout, Clock, RunTimeout, bounded, check_parallel, run_jobs
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         JUDGE_TIMEOUT_SECONDS,
@@ -96,15 +96,16 @@ if __package__:
         _seat_prompt,
         check_answer,
         check_seconds,
+        check_shape,
         finish_panel,
         judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
-    from .retrieval import RetrievalError, Source, compose_query, make_retriever, redact
+    from .retrieval import RetrievalError, Source, check_top_k, compose_query, make_retriever, redact
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import brief as pov
-    from parallel import CallTimeout, Clock, bounded, check_parallel, run_jobs
+    from parallel import CallTimeout, Clock, RunTimeout, bounded, check_parallel, run_jobs
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         JUDGE_TIMEOUT_SECONDS,
@@ -115,12 +116,13 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         _seat_prompt,
         check_answer,
         check_seconds,
+        check_shape,
         finish_panel,
         judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
-    from retrieval import RetrievalError, Source, compose_query, make_retriever, redact
+    from retrieval import RetrievalError, Source, check_top_k, compose_query, make_retriever, redact
 
 
 
@@ -188,8 +190,13 @@ def validate_endpoint(url, *, allow_http_loopback=False):
     if re.search(r"[\x00-\x20\x7f]", url):
         raise ValueError("Refusing an endpoint with a space or control character in it.")
     parts = urllib.parse.urlparse(url)
-    if any(urllib.parse.unquote(part) in (".", "..") for part in parts.path.split("/")):
-        raise ValueError(f"Refusing endpoint {redact(url)!r}: '.' and '..' are not allowed in the path.")
+    path = parts.path
+    for _ in range(4):  # "%252e%252e" is ".." after two rounds
+        path = urllib.parse.unquote(path)
+    if re.search(r"[\\;]", path) or any(p in (".", "..") for p in path.split("/")) or "%2f" in parts.path.lower():
+        raise ValueError(f"Refusing endpoint {redact(url)!r}: '.', '..' and encoded separators are not allowed in the path.")
+    if parts.query or parts.fragment:
+        raise ValueError(f"Refusing endpoint {redact(url.split('?')[0])!r}: it cannot have a query or a fragment.")
     if parts.scheme not in ("https", "http"):
         raise ValueError(
             f"Refusing endpoint {redact(url)!r}: scheme {parts.scheme!r} is not allowed. "
@@ -363,8 +370,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         )
 
 
-def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings):
-    """One chat completion. Returns (text, model, total_tokens_or_None, finish_reason)."""
+def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings, notes=None, judging=False):
+    """One chat completion. Returns (text, model, total_tokens_or_None, finish_reason).
+
+    An answer from a different model is refused. A judge from a different model, and an endpoint
+    that names no model, are written to ``notes`` for the report.
+    """
     model = slot.get("model") or defaults["model"]
     base_url, key_env = check_slot(slot, defaults, bindings, args)
     if not model:
@@ -399,19 +410,31 @@ def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, b
     try:
         with opener.open(req, timeout=timeout) as resp:
             data = json.load(resp)
+        if not isinstance(data, dict):
+            raise RuntimeError(f"{model}: unexpected response shape")
     except urllib.error.HTTPError as exc:
         # Our own NoRedirect refusal carries the explanation in the message
         # (there is no response body to read); surface it, don't bury it.
         detail = (exc.read().decode(errors="replace")[:300] if exc.fp else "") or exc.msg or ""
         raise RuntimeError(f"{model} at {base_url}: HTTP {exc.code}: {redact(detail, key)}") from None
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"{model} at {base_url}: {exc.reason}") from None
+        raise RuntimeError(redact(f"{model} at {base_url}: {exc.reason}", key)) from None
 
     try:
         choice = data["choices"][0]
         text = choice["message"]["content"] or ""
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f"{model}: unexpected response shape") from None
+    answered = data.get("model")
+    swap = pov.swapped({**slot, "model": model}, answered) if isinstance(answered, str) else ""
+    if swap and f"{model}={answered}" not in (getattr(args, "accept_model", None) or []):
+        note = f"{swap}. If they are the same model, pass --accept-model {model}={answered}"
+        if judging:
+            notes.append(note)
+        else:
+            raise PanelError(note, code="model_swapped")
+    elif not answered and notes is not None:
+        notes.append(f"The endpoint did not say which model answered for {model}.")
     finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
     tokens = (data.get("usage") or {}).get("total_tokens")
     if finish_reason == "length":
@@ -500,7 +523,8 @@ def _read_answers(saved, topic, seats, voices, defaults, retrieval):
     if mode == "off" and (retrieval == "on" or sources):
         raise PanelError(
             "the answers file has the citation check off, but "
-            + ("--retrieval on was asked for" if retrieval == "on" else "it lists sources"), code="bad_answers_file")
+            + ("this run has it on. Pass --retrieval off to replay without it" if retrieval == "on"
+               else "it lists sources"), code="bad_answers_file")
     if mode == "on" and not sources:
         raise PanelError("the answers file has the citation check on but lists no sources", code="bad_answers_file")
     found = {}
@@ -590,6 +614,10 @@ def main(argv=None):
         metavar="FILE",
         help="reuse the raw answers saved in an earlier run_panel.py result; only the judge call is made",
     )
+    ap.add_argument(
+        "--accept-model", action="append", metavar="ASKED=ANSWERED",
+        help="accept an endpoint's other name for the model you asked for; repeatable",
+    )
     ap.add_argument("--max-parallel", type=int, help="model calls to run at once, 1 to 16 (default 6, or a quarter of the answers when that is more)")
     ap.add_argument("--dry-run", action="store_true", help="print prompts, call nothing")
     ap.add_argument(
@@ -630,6 +658,8 @@ def main(argv=None):
         topic, seats = spec["topic"], spec["seats"]
     except KeyError as exc:
         sys.exit(f"Input is missing {exc}. Expected topic and seats.")
+    except TypeError:
+        sys.exit("Input must be a JSON object with topic and seats.")
 
     defaults = {
         "model": args.model,
@@ -643,6 +673,9 @@ def main(argv=None):
         gen_max_tokens, judge_max_tokens = resolve_budgets(
             args.max_tokens, args.judge_max_tokens
         )
+        if not isinstance(judge, dict):
+            raise PanelError("judge must be one model slot", code="bad_arguments")
+        check_shape(seats, lineup)
         if args.importance:
             spec["importance"] = args.importance
         brief_on, kind, importance = pov.read_settings(spec)
@@ -654,6 +687,7 @@ def main(argv=None):
                 len(seats) * sum(len((s.get("moa") or {}).get("reference_models") or [s]) for s in lineup),
             )
             clock = Clock(spec.get("max_minutes") if args.max_minutes is None else args.max_minutes)
+            args.top_k = check_top_k(args.top_k)
         except ValueError as exc:
             raise PanelError(str(exc), code="bad_arguments") from None
     except (PanelError, pov.BriefError) as exc:
@@ -691,7 +725,15 @@ def main(argv=None):
         print(json.dumps({"success": False, "error": str(exc)}, indent=2))
         return 1
 
-    voices = pov.expand_voices(lineup)
+    retrieval_mode = args.retrieval
+    if retrieval_mode == "auto":
+        configured = (args.search_provider or os.environ.get("STORM_SEARCH_PROVIDER") or "none").lower()
+        retrieval_mode = "off" if configured in {"", "none", "off"} else "on"
+    try:
+        voices = pov.expand_voices(lineup)
+    except pov.BriefError as exc:
+        print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
+        return 1
     if brief_on:
         judge_max_tokens = judge_budget(
             judge_max_tokens, args.judge_max_tokens is not None, len(seats) * len(voices)
@@ -700,7 +742,7 @@ def main(argv=None):
     if args.answers:
         try:
             saved_answers, saved_sources, saved_mode = load_answers(
-                args.answers, topic, seats, voices, defaults, args.retrieval
+                args.answers, topic, seats, voices, defaults, retrieval_mode
             )
         except (OSError, ValueError, PanelError) as exc:
             code = getattr(exc, "code", None) or "bad_answers_file"
@@ -742,10 +784,6 @@ def main(argv=None):
                   "ON requires every seat report to cite [S#] from real results)")
         return 0
 
-    retrieval_mode = args.retrieval
-    if retrieval_mode == "auto":
-        configured = (os.environ.get("STORM_SEARCH_PROVIDER") or "none").lower()
-        retrieval_mode = "off" if configured in {"", "none", "off"} else "on"
     all_sources = []
     if args.answers:
         retrieval_mode, all_sources = saved_mode, saved_sources
@@ -768,15 +806,16 @@ def main(argv=None):
             return 1
         for seat in seats:
             try:
+                clock.allow(1)
                 found = retriever.search(
                     compose_query(topic, seat["name"], seat.get("brief", "")),
                     top_k=args.top_k,
                 )
-            except RetrievalError as exc:
-                print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
+            except (RetrievalError, RunTimeout) as exc:
+                print(json.dumps({"success": False, "error": redact(exc), "code": exc.code}, indent=2))
                 return 1
             except Exception as exc:
-                print(json.dumps({"success": False, "error": str(exc), "code": "retrieval_failed"}, indent=2))
+                print(json.dumps({"success": False, "error": redact(exc), "code": "retrieval_failed"}, indent=2))
                 return 1
             if not found:
                 print(json.dumps({
@@ -794,7 +833,7 @@ def main(argv=None):
     judge_timeout = max(args.timeout, JUDGE_TIMEOUT_SECONDS)
     clock.done("retrieval")
 
-    retried = []
+    retried, model_notes = [], []
 
     def timed(messages, slot, max_tokens, seconds, judging=False):
         """One call that cannot outlast its own limit or the run's."""
@@ -802,9 +841,9 @@ def main(argv=None):
             allowed = clock.allow(seconds, judge=judging)
             try:
                 return bounded(lambda: complete(messages, slot, defaults, args.temperature, max_tokens,
-                                                allowed, args, bindings), allowed + 5)
+                                                allowed, args, bindings, model_notes, judging), allowed + 5)
             except Exception as exc:  # a stall gets one more try; any other error stops the run
-                if last or not (isinstance(exc, (CallTimeout, TimeoutError)) or "timed out" in str(exc)):
+                if last or clock.doomed or not (isinstance(exc, (CallTimeout, TimeoutError)) or "timed out" in str(exc)):
                     raise
                 retried.append(slot.get("model") or defaults["model"])
 
@@ -848,6 +887,13 @@ def main(argv=None):
         if grounded is not None:
             check_answer(report, all_sources, seat["name"])
 
+    def guarded(job, index):
+        try:
+            job(index)
+        except Exception:
+            clock.doomed = True
+            raise
+
     def answer_voice(index):
         number, seat, voice = asked[index]
         messages = _seat_prompt(topic, seat, all_sources, closing=True)
@@ -880,7 +926,7 @@ def main(argv=None):
     try:
         job = answer_voice if brief_on else answer_slot
         try:
-            run_jobs([lambda i=i: job(i) for i in range(len(asked))], workers)
+            run_jobs([lambda i=i: guarded(job, i) for i in range(len(asked))], workers)
         finally:
             reports.extend(filter(None, slots))
             usage.extend(filter(None, spent))
@@ -900,8 +946,9 @@ def main(argv=None):
             topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
             appendix_name=os.path.basename(f"{stem}-appendix.md") if stem else "",
             timing=clock.report(), calls=len(planned) + len(retried),
-            notes=[f"Asked again after a stall: {', '.join(retried)}." if retried else "", pov.quotes_note(reports)],
+            notes=[f"Asked again after a stall: {', '.join(retried)}." if retried else "", pov.quotes_note(reports), *dict.fromkeys(model_notes)],
         )
+        documents["warnings"] += [n for n in dict.fromkeys(model_notes) if "was asked for" in n]
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(

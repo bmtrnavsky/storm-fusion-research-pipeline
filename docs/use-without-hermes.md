@@ -6,7 +6,8 @@ path that matches how you work.
 
 `run_panel.py` carries the same grounding as the Hermes tool. With `--retrieval on` each
 seat searches the configured backend, must cite `[S#]`, and `citations.py` rejects the
-report if a marker, URL or quote does not resolve to a retrieved source. In the copy-paste
+report if a marker or URL does not resolve to a retrieved source. A quote that is not in its
+source loses its quotation marks and is tagged `(unverified)`. In the copy-paste
 path you are the verifier: the prompt asks for sources, and you open them.
 
 | Path | You need | Best for |
@@ -144,6 +145,8 @@ the brief in `report` and the appendix in `appendix`.
 
 - `--importance quick|standard|deep` sets the length. Over the target is a warning, not a stop.
 - `--max-minutes N` limits the whole run (default 20). Answers already paid for are kept.
+- `--accept-model ASKED=ANSWERED` accepts your endpoint's other name for a model. Without it, an answer
+  that names a different model stops the run.
 - `--no-brief` returns the judge's free-form synthesis, with no dissent check.
 - `"question_type": "research"` reports findings and weak spots in place of pros and cons.
 - `"engine": true` on a slot marks an endpoint that merges several models internally. It

@@ -393,6 +393,27 @@ def test_a_quote_is_widened_to_the_whole_sentence(quote, text, shown):
     assert brief.find_quote(quote, text) == shown
 
 
+@pytest.mark.parametrize(("quote", "text", "shown"), [
+    ("approve the merger without an audit", "We must never\napprove the merger without an audit.",
+     "We must never approve the merger without an audit."),
+    ("regulators to approve this quickly", "Do not trust U.S. regulators to approve this quickly.",
+     "Do not trust U.S. regulators to approve this quickly."),
+    ("Government will approve this quickly", "Do not assume the U.S. Government will approve this quickly.",
+     "Do not assume the U.S. Government will approve this quickly."),
+    ("Smith signs off on this plan", "Nobody in the Dept. Smith signs off on this plan.",
+     "Nobody in the Dept. Smith signs off on this plan."),
+    ("publish the post as it is now", "I would not do any of these:\n- wait a month\n- publish the post as it is now\n",
+     "I would not do any of these: publish the post as it is now"),
+    ("publish the post as it is now", "## What I refuse\n\n1. Wait a month.\n2. Publish the post as it is now.",
+     "What I refuse Publish the post as it is now."),
+    ("ship the new version on Monday", "Heading line\n\nShip the new version on Monday.", "Ship the new version on Monday."),
+    ("ship the new version on Monday", "It is risky.\nShip the new version on Monday.", "Ship the new version on Monday."),
+])
+def test_a_quote_never_loses_the_words_that_turn_it_around(quote, text, shown):
+    """The review showed "We must never / approve it" printed as "approve it"."""
+    assert brief.find_quote(quote, text) == shown
+
+
 def test_the_closing_line_is_not_shown_twice(go):
     """The first live run printed the same sentence again with BOTTOM LINE in front of it."""
     line = "Do not add a station; fix the dock door first."
@@ -404,7 +425,15 @@ def test_the_closing_line_is_not_shown_twice(go):
 def test_a_very_long_sentence_is_cut_at_a_semicolon_and_marked():
     text = "I refuse four things: " + "; ".join(f"item {n} has a problem that nobody has looked at yet" for n in range(9)) + "."
     found = brief.find_quote("item 3 has a problem that nobody", text)
-    assert found == "\u2026 item 3 has a problem that nobody has looked at yet; \u2026"
+    assert found == ("I refuse four things: item 0 has a problem that nobody has \u2026 "
+                     "item 3 has a problem that nobody has looked at yet; \u2026")
+
+
+def test_a_placeholder_the_model_wrote_itself_is_left_alone(go):
+    res, calls = go(spec(("b/r1", "gpt-4o")), voices={"b/r1": "Slot [model 1] is what gpt-4o would use here.\n" + AGREE},
+                    judged=verdict({"P1-A": {"quotes": ["Slot [model 1] is what [hidden model 1] would use here."]}}))
+    assert "[hidden model 1]" in calls[-1]["prompt"] and "gpt-4o" not in calls[-1]["prompt"]
+    assert res["panel"]["answers"][0]["quotes"] == ["Slot [model 1] is what gpt-4o would use here."]
 
 
 def test_the_judge_naming_an_answer_in_its_own_words_is_flagged(go):
@@ -429,6 +458,17 @@ def test_three_points_of_view_read_as_a_list():
     assert brief._joined(["a", "b", "c"]) == "a, b and c" and brief._joined(["a"]) == "a" and brief._joined([]) == ""
 
 
+@pytest.mark.parametrize(("text", "stops"), [
+    ("The panel agrees we should add it.", True), ("Everyone agrees.", True), ("All three points of view agree.", True),
+    ("There is broad agreement here.", True), ("Every seat strongly agrees.", True),
+    ("There is no consensus.", False), ("Models agreed 60% of the time when both were wrong.", False),
+    ("The supplier must agree in writing.", False), ("P1 and P2 disagree.", False),
+])
+def test_plain_words_for_consensus_count_too(go, text, stops):
+    res, _ = go(spec(("model-a",)), judged=verdict(povs=[{"pov": "P1", "view": text}]))
+    assert (res.get("code") == "false_consensus") is stops, res
+
+
 @pytest.mark.parametrize("word", ["consensus", "Unanimous"])
 def test_one_model_calling_itself_consensus_stops_the_run(go, word):
     over = {"povs": [{"pov": "P1", "view": f"{word} is strong."}]}
@@ -437,7 +477,7 @@ def test_one_model_calling_itself_consensus_stops_the_run(go, word):
     res, _ = go(spec(), judged=verdict(**over))  # two models may agree with each other
     assert res["success"], res
     res, _ = go(spec(("model-a",), topic="Which consensus protocol?"), judged=verdict(**over))
-    assert res["success"] or word == "Unanimous", res
+    assert res["success"] is (word == "consensus"), res  # only the question's own word is excused
 
 
 def test_the_same_model_twice_is_still_one_model(go):
@@ -502,6 +542,17 @@ def test_repeated_json_keys_stop_the_run(go):
         fake = LLMResult(text=lead + '{"answers": [1], "answers": []}', parsed=body)
         assert panel._parsed(fake) is None
     assert panel._parsed(LLMResult(text=json.dumps(body), parsed=body)) == body
+
+
+def test_an_old_style_reply_cannot_pad_the_count_or_claim_consensus(go, valid_panel):
+    two = spec(("model-a",), ("associate", "supervisor"))
+    twice = dict(valid_panel, seat_reports=[valid_panel["seat_reports"][0]] * 2)
+    assert go(two, judged=twice)[0]["code"] == "missing_answer"
+    wrong = dict(valid_panel, seat_reports=[{**r, "seat": f"x{n}"} for n, r in enumerate(valid_panel["seat_reports"])])
+    assert go(two, judged=wrong)[0]["code"] == "missing_answer"
+    assert go(two, judged=dict(valid_panel, synthesis="Unanimous: ship it."))[0]["code"] == "false_consensus"
+    res, _ = go(two, judged=valid_panel)
+    assert res["success"] and "one model repeating itself" in res["report"]
 
 
 def test_an_old_style_reply_cannot_skip_the_account(go, valid_panel):
@@ -707,6 +758,21 @@ def test_non_boolean_setting_is_refused(go):
     assert not res["success"] and res["code"] == "bad_arguments" and not calls
 
 
+@pytest.mark.parametrize(("text", "shown"), [
+    ("OBJECTIONS:\nCritical safety flaw.\nBOTTOM LINE: Proceed.\nOBJECTIONS: none", "Critical safety flaw."),
+    ("OBJECTIONS: Critical safety flaw.\nBOTTOM LINE: Proceed.\nOBJECTIONS: none", "Critical safety flaw."),
+    ("OBJECTION: No permit.\nOBJECTION: No budget.\nBOTTOM LINE: Proceed.", "No permit. / No budget."),
+    ("BOTTOM LINE: Proceed.\nOBJECTIONS:\nCritical safety flaw.", "Critical safety flaw."),
+])
+def test_a_later_none_never_cancels_an_objection(go, text, shown):
+    said_ = brief.own_words(text)
+    assert said_["objects"] and said_["objections"] == shown and said_["bottom_line"] == "Proceed."
+    res, _ = go(spec(), voices={"model-b": "The plan holds up well enough.\n" + text})
+    assert "they also wrote objections: associate, model-b (P1-B)" in res["report"]
+    listed = section(res["appendix"], "Every objection, in the model's own words")
+    assert f"> Objections: {shown}" in listed
+
+
 def test_every_line_of_a_multi_line_objection_is_kept():
     import brief
 
@@ -881,6 +947,44 @@ def test_a_smaller_or_shorter_name_is_still_a_swap(got):
     assert not res["success"] and res["code"] == "model_swapped"
 
 
+@pytest.mark.parametrize("got", ["", None, "   "])
+def test_a_reply_that_names_no_model_is_not_trusted(got):
+    res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM({"model-b": got})))(spec()))
+    assert res["code"] == "model_swapped" and "does not say" in res["error"]
+
+
+def cli_model(tmp_path, monkeypatch, capsys, names, *argv):
+    """An endpoint that answers under the names given, or under none."""
+    def factory(body):
+        prompt = body["messages"][0]["content"]
+        out = json.dumps(verdict()(prompt)) if "panel judge" in prompt[:200] else AGREE
+        named = names.get(body["model"], body["model"])
+        return {"choices": [{"message": {"content": out}, "finish_reason": "stop"}], **({"model": named} if named else {})}
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: RecordingOpener(factory))
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(spec()), encoding="utf-8")
+    run_panel.main([str(f), "--base-url", "https://api.example.test", *argv])
+    return json.loads(capsys.readouterr().out)
+
+
+def test_the_cli_refuses_an_answer_from_another_model(tmp_path, monkeypatch, capsys):
+    res = cli_model(tmp_path, monkeypatch, capsys, {"model-b": "stand-in-9"})
+    assert res["code"] == "model_swapped" and "stand-in-9" in res["error"]
+    assert "--accept-model model-b=stand-in-9" in res["error"]
+    assert all(r["model"] != "model-b" for r in res["seat_reports"])
+    res = cli_model(tmp_path, monkeypatch, capsys, {"model-b": "stand-in-9"}, "--accept-model", "model-b=stand-in-9")
+    assert res["success"], res
+    assert cli_model(tmp_path, monkeypatch, capsys, {"model-b": "vendor/model-b-2026-11-01"})["success"]
+
+
+def test_the_cli_says_so_when_the_judge_or_the_name_is_in_doubt(tmp_path, monkeypatch, capsys):
+    res = cli_model(tmp_path, monkeypatch, capsys, {"judge-model": "stand-in-9"})
+    assert res["success"] and "judge-model was asked for, but stand-in-9 answered" in res["warnings"][0]
+    res = cli_model(tmp_path, monkeypatch, capsys, {"model-a": ""})
+    assert "did not say which model answered for model-a" in res["appendix"]
+
+
 def test_a_dated_or_prefixed_model_id_is_not_a_swap():
     swap = {"model-b": "model-b-2026-11-01", "judge-model": "vendor/judge-model"}
     res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM(swap)))(spec()))
@@ -1041,7 +1145,7 @@ def test_a_failure_does_not_start_the_calls_still_waiting():
     ("llama3:70b", "llama3:8b", False), ("glm-5.3", "glm-5.3-flash", False),
     ("anthropic/claude-sonnet-4.5", "claude-sonnet-4-5-20250929", True), ("gpt-4", "gpt-4-0613", True),
     ("m-1", "vendor/m-1-2026-11-01", True), ("m-1:free", "m-1", True), ("llama3:70b", "llama3:70b", True),
-    ("mimo-latest", "mimo", True),
+    ("mimo-latest", "mimo", True), ("llama3", "llama3:latest", True), ("glm-5", "glm-5-9999", False),
 ])
 def test_which_names_count_as_the_same_model(asked, got, same):
     assert (panel._swapped({"model": asked}, LLMResult(model=got)) == "") is same

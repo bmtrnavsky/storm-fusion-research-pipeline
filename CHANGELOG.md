@@ -61,6 +61,21 @@ files, tool arguments and result fields from 0.6 still work.
   - Errors, logs and `attempts` have tokens and URL passwords removed. Endpoints with control characters or
     `..`, and search URLs with a user name, are refused.
   - Crafted text can no longer stall the closing-line reader, and source text is normalized once per run.
+- From a second review of this build:
+  - A quote is never cut from the words that turn it around: line breaks, abbreviations and list items no
+    longer drop a leading "never" or "do not".
+  - An objection followed later by "none" is kept, and an answer counted as agreeing that also objected is
+    named in the brief.
+  - `run_panel.py` refuses an answer that names a different model (`--accept-model` allows an alias), and
+    both paths handle a reply that names no model.
+  - "The panel agrees" and similar wording count as false consensus. An old-format judge reply must name
+    every seat.
+  - The answers file cannot switch the citation check off under `--retrieval auto` either.
+  - Hidden characters, forged sections and fake answer blocks are blocked in source addresses, model names,
+    seat cards and titles. Error text drops more kinds of key.
+  - A `moa` fanout counts toward the cap. Search results are bounded, web addresses only, and cached per
+    service. Searches count against the time limit. Malformed panel files are refused before any call.
+  - Saved files are private to your user and never replace an existing file.
 - Fixed: `produce[s]`, an editor's bracket inside a word, was read as a broken citation and stopped the run.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.

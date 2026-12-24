@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-649%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-730%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -13,8 +13,9 @@ You pick the engine every run. No hardcoded models.
 
 Every seat's answer is grounded in retrieved sources and cited as `[S#]`. Before
 you see the report, the built-in citation verifier checks every marker, URL, and
-quoted passage against those sources, at the quote level. A seat that fails the
-check stops the run. You decide what it means.
+quoted passage against those sources, at the quote level. An invented source stops the
+run. A quote that is not in its source loses its quotation marks and is tagged.
+You decide what it means.
 
 One judge call reads every answer and writes a decision brief you can read in a few minutes:
 the answer, pros and cons, each point of view, who disagreed and why, and what nobody knows.
@@ -162,22 +163,26 @@ the decision is quoted in the brief. Every other disagreement is named there and
 appendix.
 
 **The run stops** if any answer is missing, unknown or counted twice, or if the judge's own text
-fails the citation and quote checks.
+fails the citation and quote checks. A judge that ignores the format is accepted only when there is
+one answer per POV, none of them objects, and its reply names every seat. The report then says
+disagreement was not checked.
 
 **One model is not a consensus.** When one model gives every answer, the brief reports where its
-points of view conflict, and the run stops if the judge calls that consensus. An outside engine
+points of view conflict. The run stops if the judge writes consensus, unanimous, or common phrasings
+such as "the panel agrees". A wording the check does not know can get through. An outside engine
 that merges internally (OpenRouter Fusion, a Hermes MoA preset, or a slot marked
 `"engine": true`) is one voice, with its inner dissent not visible.
 
 **The limit.** Code proves every answer was counted and every quote is real. It cannot prove the
 judge put an answer in the right group, and the same answers can be grouped differently on a second
 run. So the brief shows every model's own closing line whatever its group, and code copies every
-`OBJECTIONS:` line into the appendix, including those from answers marked "agrees".
+`OBJECTIONS:` line into the appendix. An answer marked "agrees" that still objects is named in the
+brief, and a later "none" never cancels an earlier objection.
 
 | Setting | Panel file or tool argument | `run_panel.py` flag |
 |---|---|---|
 | Length | `"importance": "standard"` | `--importance standard` |
-| Limit for the whole run | `"max_minutes": 20` | `--max-minutes 20` |
+| Limit for the whole run, searches included | `"max_minutes": 20` | `--max-minutes 20` |
 | Calls to run at once | `"max_parallel": 6` | `--max-parallel 6` |
 | Research question | `"question_type": "research"` | panel file only |
 | Backup provider for a model | `"backups": [{"provider": "...", "model": "..."}]` on a slot | Hermes tool only |
@@ -189,7 +194,10 @@ The result reports the time for each stage, the word count and the number of cal
 
 **The models you pick are the models that answer.** Hermes can fall back to another model when
 one fails. STORM throws that answer away and tries the backup provider you listed for the same
-model. With no backup, a stalled or swapped call is tried once more, then the run stops.
+model. With no backup, a stalled or swapped call is tried once more, then the run stops. A reply that
+names no model is refused too. `run_panel.py` compares the name your endpoint returns: a different
+model's answer stops the run, unless you accept its name with `--accept-model ASKED=ANSWERED`. For the
+judge, and for an endpoint that names no model, it warns instead.
 
 A quote in a model's answer that is not in its source no longer stops the run by itself. Code
 takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source
@@ -341,7 +349,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (649 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (730 passed)._
 
 ## Built by
 

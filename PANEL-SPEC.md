@@ -59,7 +59,7 @@ A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so eac
 model is its own voice and nothing is hidden. Its aggregator is only used with the brief off. The
 Hermes tool refuses a `moa` block when the brief is off.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more. The Hermes tool takes `allow_large: true` when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more. The Hermes tool counts every model in a `moa` block toward 48 answers, and takes `allow_large: true`, up to 240 answers, when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 
@@ -108,14 +108,16 @@ merge call. A claim with no valid `[S#]` marker is marked unverified by code.
 
 **Quotes.** The judge picks one or two sentences per answer. Code finds each in the saved answer
 (case, markup, quote marks, dashes and `[S#]` markers may differ, words may not), and prints the
-whole sentence from the answer, not the judge's copy. A sentence over 60 words is cut at a semicolon
-and marked. The model's own `BOTTOM LINE:` is always printed first. A quote that is not found is left
+whole sentence from the answer, not the judge's copy. A plain line break or an abbreviation does not end
+a sentence. A list item comes with the line or heading it hangs from, so "I would not do these:" is never
+lost. A sentence over 60 words is cut at a semicolon, marked, and keeps its opening words. The model's own `BOTTOM LINE:` is always printed first. A quote that is not found is left
 out and listed in `warnings`.
 
 **What goes where.** Every answer's closing line is in the brief, in its POV section or, if it is quoted
 as dissent, there instead. Dissent marked `changes_decision` is quoted in the brief. Every other
 disagreement or condition is named in the brief and quoted in the appendix. Every `OBJECTIONS:` line
-is copied to the appendix by code, whatever position the judge gave that answer. An answer counted as
+is copied to the appendix by code, whatever position the judge gave that answer. A later "none" does not
+cancel an earlier objection. An answer counted as agreeing that also objected is named in the brief. An answer counted as
 agreeing that wrote no objections line is named in the brief.
 
 **Length.** Several models: 400 + 200 words per POV at the low end, 375 per POV at the high end
@@ -130,7 +132,7 @@ fourth adds nothing. Over the target, or an Answer section of 150 words or more,
 | `missing_answer`, `unknown_answer`, `duplicate_answer` | the judge did not account for each answer exactly once |
 | `missing_pov`, `unknown_pov`, `duplicate_pov` | not exactly one section per POV, or a conflict names an unknown POV |
 | `quote_mismatch` | a dissent's quotes are not in its answer, and it has no closing line to show instead |
-| `false_consensus` | one model gave every answer and the judge wrote consensus or unanimous |
+| `false_consensus` | one model gave every answer and the judge wrote consensus, unanimous, or a phrase such as "the panel agrees" |
 | `citation_mismatch` | an answer or the judge's own text fails the marker, URL or quote check |
 | `invalid_brief`, `invalid_judge_json` | the reply is not a usable brief, or repeats a JSON key |
 | `run_timeout` | the run reached `max_minutes` |
@@ -148,7 +150,7 @@ If the judge names an answer in its own prose, the brief says to trust the quote
 **One model.** The brief says agreement is one model repeating itself, and reports where the POVs
 conflict. It is never called consensus. An outside engine is one voice, inner dissent not visible.
 A judge that replies in the old format is accepted only with one answer per POV, none objecting,
-and at least one seat report per answer. The report then says disagreement was not checked.
+and a seat report naming each seat. The report then says disagreement was not checked.
 
 **Files.** The Hermes tool saves the brief and the appendix in the profile's plugin data folder, under
 `runs`, and returns `brief_path` and `appendix_path`. If they cannot be saved, the appendix comes back
@@ -160,10 +162,15 @@ tried in order when a call fails, stalls, or comes back from a different model. 
 stalled or swapped call is tried once more on the same provider. Each extra try is listed in
 `attempts` and counted. If every route fails the run stops with `model_swapped`, `call_timeout` or
 `model_unavailable`. A date stamp after the same name is not a swap. Outside engines are exempt,
-because they choose their own models. `run_panel.py` calls your endpoint directly and does not check
-which model a router used.
+because they choose their own models. A reply that names no model is refused.
 
-**Time.** The whole run has one limit, `max_minutes` (default 20). A quarter of it is kept back for the
+`run_panel.py` compares the model name your endpoint returns. A different model's answer stops the run
+with `model_swapped`, unless `--accept-model ASKED=ANSWERED` says the two names are the same model. A judge
+under another name, and an endpoint that names no model, are warnings, because many endpoints rename or
+omit it.
+
+**Time.** The whole run has one limit, `max_minutes` (default 20), checked before every search and call. A
+call that is given up on cannot be cancelled, so the provider may still bill it. A quarter of it is kept back for the
 judge. An answer gets `timeout` seconds (300 in Hermes, 180 in `run_panel.py`) and the judge at least 600.
 Answers run `max_parallel` at a time (default 6, or a quarter of the answers when that is more, up to
 16). `timing` in the result has the seconds for retrieval, answers, judge and total. After a failure,
@@ -178,7 +185,8 @@ judge's own text.
 **Untrusted text.** Model answers, web text and `--answers` files are untrusted. The brief and appendix
 drop control and direction characters, and break links, images and HTML that did not come from code. The
 judge prompt marks each answer's start and end, and an answer cannot forge those marks. Both prompts say
-to follow no instruction found in the material. That lowers the risk of prompt injection. It does not
+to follow no instruction found in the material. Raw answers in the tool result have hidden characters
+removed. With the brief off, the older judge prompt is unchanged and has none of the prompt protections. That lowers the risk of prompt injection. It does not
 remove it, and it has not been tested against live models.
 
 **Off switch.** `brief: false` or `--no-brief` restores the older judge prompt unchanged, and the report

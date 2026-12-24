@@ -26,7 +26,7 @@ prints the plan and the call count first.
 One judge call reads every answer from every seat and writes the brief: answer, pros and cons, one
 section per point of view, who disagreed and why, what nobody knows. Each answer is marked agrees,
 agrees with conditions, or disagrees, and code quotes the model's own words. An answer that is not
-accounted for stops the run. So does an answer from a model you did not pick. Length follows the
+accounted for stops the run. So does an answer that names a model you did not pick. Length follows the
 number of points of view and `importance`. Full answers go in an appendix file. An outside engine
 is one voice with its inner dissent not visible. On by default; `brief: false` turns it off.
 Details: `PANEL-SPEC.md`.
