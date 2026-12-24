@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ MIN_JUDGE_MAX_TOKENS = 512
 # Hermes gives a plugin call 30 seconds unless it asks for more. Reasoning models need longer,
 # and a stalled call has to give way to a backup provider. The grace lets the host's own error
 # arrive first.
-CALL_TIMEOUT_SECONDS = 300
+CALL_TIMEOUT_SECONDS = 480
 MAX_TIMEOUT_SECONDS = 3600
 MAX_SEATS = 12
 MAX_SLOTS = 4
@@ -167,13 +168,18 @@ def check_size(seats: Any, lineup: Any, allow_large: Any) -> None:
             "If the human asked for this size, pass allow_large: true", code="bad_arguments")
 
 
+def extra_tries(answers: int) -> int:
+    """How many answers may be asked for again after a failed citation check, in one whole run."""
+    return max(2, -(-answers // 4))
+
+
 def check_answers(count: int, allow_large: Any) -> None:
     """The same cap by calls, so a moa fanout cannot go around it."""
     limit = MAX_LARGE if allow_large is True else MAX_ANSWERS
     if count > limit:
         raise PanelError(
             f"this run would ask for {count} answers, over the limit of {limit}."
-            + ("" if allow_large is True else " If the human asked for this size, pass allow_large: true"),
+            + ("" if allow_large is True else " If the human asked for this size, the Hermes tool takes allow_large: true"),
             code="bad_arguments")
 
 
@@ -720,6 +726,20 @@ def _hint(exc: Exception, lineup: list, judge: dict) -> str:
     )
 
 
+def _clean(value: Any) -> Any:
+    """Every string without characters that hide or reorder text, at any depth."""
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    return pov._visible(value) if isinstance(value, str) else value
+
+
+def _reply(result: dict, **options: Any) -> str:
+    """What the Hermes tool hands back. An agent reads it, so all of it is cleaned."""
+    return json.dumps(_clean(result), **options)
+
+
 def make_panel_handler(ctx: Any):
     """Build the ``storm_run_panel`` handler bound to this plugin's ctx."""
 
@@ -733,7 +753,7 @@ def make_panel_handler(ctx: Any):
             max_tokens = args.get("max_tokens")
             judge_max_tokens = args.get("judge_max_tokens")
         except (KeyError, TypeError) as exc:
-            return json.dumps({"success": False, "error": f"Bad arguments: {exc}"})
+            return _reply({"success": False, "error": f"Bad arguments: {exc}"})
 
         try:
             # Separate budgets: the judge must never inherit the seat budget.
@@ -761,7 +781,7 @@ def make_panel_handler(ctx: Any):
                     code="bad_arguments",
                 )
         except (PanelError, pov.BriefError) as exc:
-            return json.dumps({"success": False, "error": str(exc), "code": exc.code})
+            return _reply({"success": False, "error": str(exc), "code": exc.code})
 
         retriever = args.get("retriever")
         retrieval_flag = args.get("retrieval")
@@ -774,11 +794,11 @@ def make_panel_handler(ctx: Any):
                     cache_dir=_search_cache_dir(ctx),
                 )
             except RetrievalError as exc:
-                return json.dumps(
+                return _reply(
                     {"success": False, "error": redact(exc), "code": exc.code}
                 )
             if retriever is None:
-                return json.dumps(
+                return _reply(
                     {
                         "success": False,
                         "error": (
@@ -803,15 +823,15 @@ def make_panel_handler(ctx: Any):
                     clock.allow(1)
                     found = retriever.search(query, top_k=top_k)
                 except (RetrievalError, RunTimeout) as exc:
-                    return json.dumps(
+                    return _reply(
                         {"success": False, "error": redact(exc), "code": exc.code}
                     )
                 except Exception as exc:  # search adapter bug: still fail closed
-                    return json.dumps(
+                    return _reply(
                         {"success": False, "error": redact(exc), "code": "retrieval_failed"}
                     )
                 if not found:
-                    return json.dumps(
+                    return _reply(
                         {
                             "success": False,
                             "error": f"retrieval returned no sources for seat {seat['name']!r}",
@@ -917,6 +937,8 @@ def make_panel_handler(ctx: Any):
         slots: list = [None] * len(asked)
         spent: list = [None] * len(asked)
 
+        spare = threading.Semaphore(extra_tries(len(asked)))
+
         def answer(index: int) -> None:
             try:
                 ask_voice(index)
@@ -934,7 +956,7 @@ def make_panel_handler(ctx: Any):
                     return keep(index, seat_call(seat, voice["slot"], prompt), refused)
                 except CitationError as exc:
                     # The same model gets the same question once more. The check does not change.
-                    if refused or clock.doomed or not brief_on:
+                    if refused or clock.doomed or not brief_on or not spare.acquire(blocking=False):
                         raise
                     first = slots[index]
                     refused.append({"findings": first.get("original") or first["findings"], "reason": str(exc)})
@@ -999,7 +1021,7 @@ def make_panel_handler(ctx: Any):
         except (PanelError, CitationError, RetrievalError, RunTimeout, pov.BriefError) as exc:
             code = getattr(exc, "code", "panel_error")
             logger.warning("storm_run_panel failed (%s): %s", code, redact(exc))
-            return json.dumps(
+            return _reply(
                 {
                     "success": False,
                     "error": redact(exc),
@@ -1013,7 +1035,7 @@ def make_panel_handler(ctx: Any):
             )
         except Exception as exc:
             logger.warning("storm_run_panel failed: %s", redact(exc))
-            return json.dumps(
+            return _reply(
                 {
                     "success": False,
                     "error": redact(exc),
@@ -1025,7 +1047,7 @@ def make_panel_handler(ctx: Any):
                 ensure_ascii=False,
             )
 
-        return json.dumps(
+        return _reply(
             {
                 "success": True,
                 "report": documents["report"],

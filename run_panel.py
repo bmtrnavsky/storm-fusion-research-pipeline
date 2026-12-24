@@ -95,6 +95,7 @@ if __package__:
         _judge_prompt,
         _seat_prompt,
         check_answer,
+        check_answers,
         check_seconds,
         check_shape,
         finish_panel,
@@ -115,6 +116,7 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         _judge_prompt,
         _seat_prompt,
         check_answer,
+        check_answers,
         check_seconds,
         check_shape,
         finish_panel,
@@ -426,11 +428,13 @@ def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, b
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f"{model}: unexpected response shape") from None
     answered = data.get("model")
-    swap = pov.swapped({**slot, "model": model}, answered) if isinstance(answered, str) else ""
+    answered = answered.strip() if isinstance(answered, str) else ""  # anything else names no model
+    swap = pov.swapped({**slot, "model": model}, answered) if answered else ""
     if swap and f"{model}={answered}" not in (getattr(args, "accept_model", None) or []):
         note = f"{swap}. If they are the same model, pass --accept-model {model}={answered}"
         if judging:
-            notes.append(note)
+            if notes is not None:
+                notes.append(note)
         else:
             raise PanelError(note, code="model_swapped")
     elif not answered and notes is not None:
@@ -731,7 +735,8 @@ def main(argv=None):
         retrieval_mode = "off" if configured in {"", "none", "off"} else "on"
     try:
         voices = pov.expand_voices(lineup)
-    except pov.BriefError as exc:
+        check_answers(len(seats) * len(voices), None)
+    except (pov.BriefError, PanelError) as exc:
         print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
         return 1
     if brief_on:
@@ -795,7 +800,7 @@ def main(argv=None):
                 cache_dir=args.cache_dir,
             )
         except RetrievalError as exc:
-            print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
+            print(json.dumps({"success": False, "error": redact(exc), "code": exc.code}, indent=2))
             return 1
         if retriever is None:
             print(json.dumps({

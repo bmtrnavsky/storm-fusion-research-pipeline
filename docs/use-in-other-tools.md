@@ -85,7 +85,7 @@ Ask the agent to write the panel file from the approved cast, run `--dry-run` fi
 it with `--out` and show you the printed brief word for word, dissent included. The appendix file holds every full
 answer. Nested fanout
 works here too: give a lineup slot `reference_models` plus an `aggregator` under a `moa` key,
-and each reference model becomes its own voice (a local stand-in, not Hermes presets). Cap: 12 seats x 4 slots per run; state the dry-run call count before the
+and each reference model becomes its own voice (a local stand-in, not Hermes presets). Cap: 12 seats x 4 slots and 48 answers per run, `moa` models included; state the dry-run call count before the
 live run. See `docs/use-without-hermes.md` for the file format, flags, and cost math.
 
 ## Sources

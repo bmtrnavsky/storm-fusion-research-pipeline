@@ -389,3 +389,23 @@ def test_searching_counts_against_the_time_limit(monkeypatch):
     llm = LLM()
     res = hermes(llm, seats=seats, retriever=Slow(), max_minutes=0.002)
     assert res["code"] == "run_timeout" and not llm.calls
+
+
+@pytest.mark.parametrize("text", ["Authorization: Token KEYVALUE456", "https://api.test/v1?key=KEYVALUE456", "Authorization: KEYVALUE456",
+                                  "AIzaKEYVALUE456", "hf_KEYVALUE456", "gsk_KEYVALUE456", "xai-KEYVALUE456"])
+def test_more_shapes_of_key_are_taken_out(text):
+    assert "KEYVALUE456" not in redact(text)
+
+
+def test_nothing_the_hermes_tool_returns_carries_hidden_characters():
+    rlo = "\u202e"
+
+    class LLM:
+        def complete(self, messages, **kw):
+            return LLMResult(f"Up [S9{rlo}].", model=kw["model"])
+
+    source = Source(title=f"a{rlo}", url="https://a.test", snippet=f"b{rlo}")
+    raw = panel.make_panel_handler(FakeCtx(LLM()))({
+        "topic": f"t{rlo}", "seats": [{"name": f"s{rlo}", "brief": "b"}], "lineup": [{"model": "m"}], "judge": {"model": "j"},
+        "retriever": type("R", (), {"search": lambda self, q, top_k=5: [source]})()})
+    assert not json.loads(raw)["success"] and rlo not in raw and "\\u202e" not in raw

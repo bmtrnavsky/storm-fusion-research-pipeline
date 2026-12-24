@@ -59,7 +59,7 @@ A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so eac
 model is its own voice and nothing is hidden. Its aggregator is only used with the brief off. The
 Hermes tool refuses a `moa` block when the brief is off.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more. The Hermes tool counts every model in a `moa` block toward 48 answers, and takes `allow_large: true`, up to 240 answers, when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more, and both count every model in a `moa` block toward 48 answers. The Hermes tool takes `allow_large: true`, up to 240 answers, when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 
@@ -171,7 +171,7 @@ omit it.
 
 **Time.** The whole run has one limit, `max_minutes` (default 20), checked before every search and call. A
 call that is given up on cannot be cancelled, so the provider may still bill it. A quarter of it is kept back for the
-judge. An answer gets `timeout` seconds (300 in Hermes, 180 in `run_panel.py`) and the judge at least 600.
+judge. An answer gets `timeout` seconds (480 in Hermes, 180 in `run_panel.py`) and the judge at least 600.
 Answers run `max_parallel` at a time (default 6, or a quarter of the answers when that is more, up to
 16). `timing` in the result has the seconds for retrieval, answers, judge and total. After a failure,
 calls still waiting are not started.
@@ -183,7 +183,8 @@ appendix gives the count. A bad quote in the judge's own text stops the run.
 
 **Citations that fail the check.** An invented source or URL, a missing citation, or a marker the check
 cannot read is never accepted. On Hermes, with the brief on, the same model gets the same question once
-more. The second answer goes through the same check, and a second failure stops the run with
+more. A run may do this for at most a quarter of its answers, and at least two. Those calls come on top of the
+48. The second answer goes through the same check, and a second failure stops the run with
 `citation_mismatch`. The first answer never reaches the judge. It is kept in `refused_answers` on that seat
 report with the reason, listed in `attempts`, counted as a call, and named in the appendix. `run_panel.py`,
 and Hermes with the brief off, stop at the first failure.

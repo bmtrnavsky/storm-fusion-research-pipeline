@@ -711,7 +711,7 @@ def test_saved_answers_replay_with_one_call(tmp_path, monkeypatch, capsys, valid
 
 
 def test_inner_answers_become_voices(go):
-    res, calls = go(spec(lineup=[MOA]))
+    res, calls = go(spec(lineup=[MOA], max_parallel=1))  # one at a time, so the order of calls is fixed
     assert [r["model"].split("/")[-1] for r in res["seat_reports"]] == ["ref-1", "ref-2"]
     assert [c["model"] for c in calls] == ["ref-1", "ref-2", "judge-model"]
 
@@ -1375,3 +1375,118 @@ def test_with_the_brief_off_a_bad_citation_still_stops_at_once(hermes_go):
 def test_the_prompt_keeps_square_brackets_for_sources(go):
     _, calls = go(spec(), voices={"model-a": GOOD, "model-b": GOOD}, retrieval=True)
     assert "Square brackets are only for [S#] markers" in calls[0]["prompt"]
+
+
+# --- the third review -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tail", ["", "\nOBJECTIONS: none"])
+@pytest.mark.parametrize("body", ["# Safety\nFatal flaw.", "\n## One\n## Two\nFatal flaw.", "Slow.\n# Safety\nFatal flaw."])
+def test_a_heading_cannot_hide_an_objection(go, body, tail):
+    text = f"The plan holds up well enough.\nOBJECTIONS:\n{body}\nBOTTOM LINE: Go.{tail}"
+    said = brief.own_words(text)
+    assert said["objects"] and "Fatal flaw." in said["objections"]
+    res, _ = go(spec(), voices={"model-b": text})
+    assert "wrote objections" in section(res["report"], "Who disagreed and why")
+    assert "Fatal flaw." in res["appendix"].split("## Full answers")[0]
+
+
+def test_none_under_a_heading_is_still_none():
+    assert not brief.own_words("OBJECTIONS:\n# Safety\nnone\nBOTTOM LINE: Go.")["objects"]
+    assert not brief.own_words("OBJECTIONS: none\n# Notes\nAll fine.\nBOTTOM LINE: Go.")["objects"]
+
+
+def test_a_long_early_objection_is_kept_whole():
+    text = "OBJECTIONS:\n" + "word " * 400 + "last.\nBOTTOM LINE: Go.\nOBJECTIONS: none"
+    assert brief.own_words(text)["objections"].endswith("last.")
+
+
+@pytest.mark.parametrize("text, lead", [
+    ("We must never:\n\n> approve the merger without an audit.\n", "We must never:"),
+    ("We must never do the following\n\n- approve the merger without an audit.\n", "We must never do the following"),
+    ("We must never do the following.\n- approve the merger without an audit.\n", "We must never do the following."),
+    ("We must never:\n- Move fast here. approve the merger without an audit.\n", "We must never:"),
+    ("We must never:\n- Move fast here! Approve the merger without an audit. It is easy.\n", "We must never:"),
+    ("We must never:\n- in the spring\n  - approve the merger without an audit.\n", "We must never: in the spring"),
+    ("I agree with this.\n- Things I would never do:\n    - approve the merger without an audit.\n", "Things I would never do:"),
+    ("We must never:\n- a long item that\nwraps on\n- approve the merger without an audit.\n", "We must never:"),
+    ("We must never:\n\napprove the merger without an audit.\n", "We must never:"),
+    ("Here is why we\nmust never do this:\n1. approve the merger without an audit.\n", "Here is why we must never do this:"),
+])
+def test_a_quote_keeps_the_line_it_hangs_from(text, lead):
+    found = brief.find_quote("approve the merger without an audit", text)
+    assert lead in found and found.lower().rstrip(".").endswith("approve the merger without an audit")
+
+
+def test_a_late_not_in_a_long_opening_is_kept():
+    text = ("For all of the reasons gathered during the long quarterly operations review meeting we would never agree "
+            "to any of this; " + "and so on and so forth, " * 12 + "still; we approve the merger without an audit.")
+    assert "would never" in brief.find_quote("we approve the merger without an audit", text)
+
+
+def test_a_plain_sentence_gains_no_lead():
+    text = "First point here.\n\nWe should approve the merger without an audit today.\n"
+    assert brief.find_quote("approve the merger without an audit", text).startswith("We should")
+
+
+def test_extra_tries_have_one_limit_for_the_whole_run(hermes_go):
+    models, seats = ("model-a", "model-b", "model-c", "model-d"), tuple(f"seat {n}" for n in range(12))
+    first = {}
+
+    class Bad(dict):
+        def get(self, model, default=None):
+            with lock:
+                first[model] = first.get(model, 0) + 1
+            return "Triples [S9]."
+    lock = threading.Lock()
+    res, calls = hermes_go(spec(models, seats, max_parallel=1), voices=Bad(x=1), retrieval=True)
+    assert res["code"] == "citation_mismatch" and len(calls) == 2  # a second failure still stops at once
+
+    asked = {}
+
+    class Once(dict):
+        def get(self, model, default=None):
+            with lock:
+                asked[model] = asked.get(model, 0) + 1
+                return "Triples [S9]." if asked[model] % 2 else GOOD
+    res, calls = hermes_go(spec(models, seats, max_parallel=1), voices=Once(x=1), retrieval=True)
+    assert res["code"] == "citation_mismatch"
+    assert len(res["attempts"]) == panel.extra_tries(48) == 12
+
+
+@pytest.mark.parametrize("name", ["   ", 123, ["other"], None, ""])
+def test_the_cli_says_when_the_reply_names_no_real_model(tmp_path, monkeypatch, capsys, name):
+    def factory(body):
+        prompt = body["messages"][0]["content"]
+        out = json.dumps(verdict()(prompt)) if "panel judge" in prompt[:200] else AGREE
+        return {"model": name, "choices": [{"message": {"content": out}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: RecordingOpener(factory))
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(spec()), encoding="utf-8")
+    run_panel.main([str(f), "--base-url", "https://api.example.test"])
+    res = json.loads(capsys.readouterr().out)
+    assert res["success"] and "did not say which model answered for model-a" in res["appendix"]
+
+
+@pytest.mark.parametrize("seats, names", [
+    (("ops", "hr"), ["ops", "wrong"]), (("ops", "hr"), ["ops", ""]),
+    (("ops", "hr"), ["ops", "hr", "ghost"]), (("ops", "hr"), ["ops", "hr", "hr"])])
+def test_an_old_style_reply_names_every_seat_exactly_once(go, seats, names):
+    old = {"seat_reports": [{"seat": n, "summary": "s"} for n in names],
+           "synthesis": "Add the station.", "contradictions": [], "unresolved": []}
+    res, _ = go(spec(models=("model-a",), seats=seats), judged=old)
+    assert res["code"] == "missing_answer"
+
+
+def test_the_cli_counts_moa_models_toward_the_cap(tmp_path, monkeypatch, capsys):
+    slot = {"moa": {"reference_models": [{"model": f"r{n}"} for n in range(4)], "aggregator": {"model": "a"}}}
+    res, calls = one(tmp_path, monkeypatch, capsys, spec(seats=tuple(f"s{n}" for n in range(12)), lineup=[slot] * 4))
+    assert res["code"] == "bad_arguments" and "192" in res["error"] and not calls
+
+
+@pytest.mark.parametrize("claim", ["The panel agreed.", "All seats concur.", "There is complete agreement.",
+                                   "No one disagrees.", "Every voice concurs."])
+def test_more_plain_words_for_consensus(go, claim):
+    res, _ = go(spec(models=("model-a",)), judged=verdict(conflicts=[], povs=[{"pov": "P1", "view": claim}]))
+    assert res["code"] == "false_consensus"

@@ -146,7 +146,8 @@ the brief in `report` and the appendix in `appendix`.
 - `--importance quick|standard|deep` sets the length. Over the target is a warning, not a stop.
 - `--max-minutes N` limits the whole run (default 20). Answers already paid for are kept.
 - `--accept-model ASKED=ANSWERED` accepts your endpoint's other name for a model. Without it, an answer
-  that names a different model stops the run.
+  that names a different model stops the run. A judge under another name is a warning, and an endpoint that
+  names no model is noted in the appendix.
 - `--no-brief` returns the judge's free-form synthesis, with no dissent check.
 - `"question_type": "research"` reports findings and weak spots in place of pros and cons.
 - `"engine": true` on a slot marks an endpoint that merges several models internally. It

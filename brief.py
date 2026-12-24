@@ -219,8 +219,20 @@ def _line(value) -> str:
     return " ".join(_visible(value).split()) if value is not None else ""
 
 
-MAX_OBJECTION_WORDS = 150
 _HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]", re.M)
+
+
+def _opening_words(section: str) -> str:
+    """The words under an OBJECTIONS line up to the next heading, past any headings that come first."""
+    titles, words = [], []
+    for line in section.split("\n"):
+        if _HEADING_RE.match(line):
+            if words:
+                break
+            titles.append(line)
+        elif line.strip():
+            words.append(line)
+    return "\n".join(words or titles)
 
 
 def own_words(text: str) -> dict:
@@ -243,17 +255,16 @@ def own_words(text: str) -> dict:
             # Everything after the closing header belongs to it, so a list of "Objection:" lines stays whole.
             last = text[end:] if last is None else last
         else:
-            heading = _HEADING_RE.search(text, end, stop)
-            section = text[end : heading.start() if heading else stop]
-            if section.strip() and not _means_none(section):
+            # A heading never ends a real objection. After a plain "none" it starts something else.
+            section = text[end:stop]
+            first = _opening_words(section)
+            if first and not _means_none(first):
                 earlier.append(section)
     if last is None and headers and not earlier:
         last = ""
     raw = last or ""
     if (not raw.strip() or _means_none(raw)) and earlier:
-        words = " / ".join(_line(s) for s in earlier).split()
-        raw = " ".join(words[:MAX_OBJECTION_WORDS]) + (" \u2026" if len(words) > MAX_OBJECTION_WORDS else "")
-        return {"bottom_line": _line(bottom), "objections": raw, "objects": True}
+        return {"bottom_line": _line(bottom), "objections": " / ".join(_line(s) for s in earlier), "objects": True}
     return {
         "bottom_line": _line(bottom),
         "objections": _line(raw) or None,
@@ -526,19 +537,53 @@ def _breaks(text: str, marks: str) -> list[int]:
     return [*spots, len(text)]
 
 
+_MARK_RE = re.compile(rf"(?:{_LIST_ITEM}|[ \t]*>[ \t]?)")
+_NEGATION = re.compile(r"\b(?:not|never|no|cannot|without|refuse|against|nor|none)\b|n['\u2019]t\b", re.I)
+
+
+def _last_sentence(lines: list[str]) -> str:
+    joined = _line(" ".join(re.sub(r"^\s*#+", "", x) for x in lines))
+    return re.split(r"(?<=[.!?])\s+", joined)[-1]
+
+
 def _lead_in(text: str, start: int) -> str:
-    """What a list item hangs from: "I would not do any of these:" or the heading above it."""
-    if not re.match(_LIST_ITEM, text[start : start + 40]) and not re.search(
-        rf"(?:^|\n){_LIST_ITEM}$", text[max(0, start - 40) : start]
-    ):
-        return ""
-    for line in reversed(text[max(0, start - 6000) : start].split("\n")):
-        if not line.strip() or re.match(_LIST_ITEM, line) or line[:2] in ("  ", "\t"):
-            continue
-        if line.rstrip(" *_").endswith(":") or line.lstrip().startswith("#"):
-            return _line(re.split(r"(?<=[.!?])\s+", line.strip().lstrip("# "))[-1])
-        return ""
-    return ""
+    """What a list item, a block quote or a paragraph after a colon hangs from.
+
+    "We must never:" above a list decides what every item in it means. A nested item also comes
+    with the items above it. The words shown are always the answer's own.
+    """
+    while start < len(text) and text[start].isspace():
+        start += 1
+    above = text[max(0, start - 6000) : start].split("\n")
+    here = above.pop() + text[start : start + 40].split("\n")[0]
+    begins = not text[text.rfind("\n", 0, start) + 1 : start].strip()  # the first words on their line
+    while not _MARK_RE.match(here) and above and above[-1].strip():  # a wrapped line belongs to the one above
+        here, begins = above.pop(), False
+    if not _MARK_RE.match(here):
+        while above and not above[-1].strip():
+            above.pop()
+        colon = begins and above and above[-1].rstrip(" *_").endswith(":")
+        return _last_sentence(above[-1:]) if colon else ""
+    depth, leads, wrapped = len(here) - len(here.lstrip()), [], []
+    while above:
+        line = above.pop()
+        inset = len(line) - len(line.lstrip())
+        if not line.strip():
+            if wrapped:  # a paragraph ended here
+                break
+        elif _MARK_RE.match(line):
+            if inset < depth:
+                leads.append(_line(" ".join([_MARK_RE.sub("", line, count=1), *wrapped])))
+                depth = inset
+            wrapped = []  # those lines were the rest of this item
+        elif line.lstrip().startswith("#"):
+            wrapped = wrapped or [line]
+            break
+        else:
+            wrapped.insert(0, line)
+    if wrapped and not (wrapped[0][:2] in ("  ", "\t") and len(wrapped) == 1 and leads):
+        leads.append(_last_sentence(wrapped))
+    return " ".join(reversed(leads))
 
 
 def find_quote(quote: str, text: str) -> str | None:
@@ -572,7 +617,8 @@ def find_quote(quote: str, text: str) -> str | None:
     lead = _lead_in(text, whole)
     if cut[0]:  # the start of a long sentence says whether the rest is wanted or refused
         opening = _line(text[whole:start]).split()
-        lead = f"{lead} {' '.join(opening[:12])}".strip() + " \u2026"
+        keep = max([12, *(n + 4 for n, word in enumerate(opening) if _NEGATION.search(word))])
+        lead = f"{lead} {' '.join(opening[:keep])}".strip() + " \u2026"
     return f"{lead} {found}".strip() + (" \u2026" if cut[1] else "")
 
 
@@ -664,8 +710,9 @@ def _pov(value, povs: list[str]) -> str:
 
 _SELF_AGREEMENT = re.compile(
     r"(?<!no )(?<!not )(?<!without )(?<!not a )\b(?:consensus|unanimous(?:ly)?|unanimity"
-    r"|(?:panel|seats|voices|points of view|povs|everyone|everybody) (?:\w+ )?agrees?"
-    r"|(?:all|every)(?: \w+){0,4} agrees?|(?:broad|strong|full|wide|clear) agreement|in agreement)\b", re.I)
+    r"|(?:panel|seats|voices|points of view|povs|everyone|everybody) (?:\w+ ){0,2}(?:agree[sd]?|concur(?:s|red)?)"
+    r"|(?:all|every)(?: \w+){0,4} (?:agree[sd]?|concur(?:s|red)?)|(?:no one|nobody|none of (?:them|the \w+)) disagree[sd]?"
+    r"|(?:broad|strong|full|wide|clear|complete|total|general) agreement|in agreement)\b", re.I)
 
 
 def check_self_agreement(prose: str, topic: str, seats: list[dict], reports: list[dict]) -> None:
@@ -688,9 +735,9 @@ def is_legacy_reply(parsed, seats: list[dict], reports: list[dict]) -> bool:
 
 def check_legacy(panel: dict, topic: str, seats: list[dict], reports: list[dict]) -> None:
     """An old-style reply must still name every seat once, and one model is still not a consensus."""
-    listed = [_line(r.get("seat")).lower() for r in panel["seat_reports"] if isinstance(r, dict)]
-    wanted = {_line(s["name"]).lower() for s in seats}
-    if len(set(listed)) < len(reports) or (len(seats) > 1 and not wanted <= set(listed)):
+    listed = sorted(_line(r.get("seat")).lower() for r in panel["seat_reports"] if isinstance(r, dict))
+    # With one seat there is only one answer it can be about, so only its presence is checked.
+    if not listed or (len(seats) > 1 and listed != sorted(_line(s["name"]).lower() for s in seats)):
         raise BriefError(f"{WHERE}: it did not cover each of the {len(reports)} answers", "missing_answer")
     check_self_agreement(" ".join([panel["synthesis"], *verdict_items(panel.get("contradictions")),
                                    *verdict_items(panel.get("unresolved"))]), topic, seats, reports)

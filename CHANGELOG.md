@@ -39,7 +39,7 @@ files, tool arguments and result fields from 0.6 still work.
 - Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
   after paying for the calls. Its reference models are now voices, and their answers are saved.
 - Fixed: Hermes gives a plugin call 30 seconds by default, too short for reasoning models. The tool now
-  asks for 300 (`timeout` changes it), and 600 for the judge.
+  asks for 480 (`timeout` changes it), and 600 for the judge.
 - Hermes may fall back to another model on an error. That answer is now thrown away. Slots can list
   `backups`, the same model through other providers. With none, a stalled or swapped call is tried once
   more, then the run stops.
@@ -49,6 +49,11 @@ files, tool arguments and result fields from 0.6 still work.
 - On Hermes, an answer that fails the citation check is asked for once more before the run stops. One stray
   bracket had stopped a live run of 48. The check itself is unchanged, the first answer never reaches the
   judge, and it is kept in `refused_answers`. `run_panel.py` still stops at the first failure.
+- One run may ask again for at most a quarter of its answers (at least 2), so a hostile page cannot double
+  the bill.
+- A heading under an `OBJECTIONS` line no longer hides the objection, and early objections are not cut short.
+- A quote from a list, a nested list or a block quote comes with the line it hangs from, colon or not.
+- Everything the Hermes tool returns is cleaned of characters that hide or reorder text.
 - Voices are told that square brackets are only for `[S#]` markers.
 - Answers run side by side. `max_parallel` sets the limit (default 6, or a quarter of the answers when
   that is more, up to 16).
@@ -74,13 +79,13 @@ files, tool arguments and result fields from 0.6 still work.
   - An objection followed later by "none" is kept, and an answer counted as agreeing that also objected is
     named in the brief.
   - `run_panel.py` refuses an answer that names a different model (`--accept-model` allows an alias), and
-    both paths handle a reply that names no model.
+    a reply that names no model: `run_panel.py` says so in the appendix, and the Hermes tool refuses it.
   - "The panel agrees" and similar wording count as false consensus. An old-format judge reply must name
-    every seat.
+    every seat exactly once. With one seat there is only one answer it can mean, so the name is not checked.
   - The answers file cannot switch the citation check off under `--retrieval auto` either.
   - Hidden characters, forged sections and fake answer blocks are blocked in source addresses, model names,
     seat cards and titles. Error text drops more kinds of key.
-  - A `moa` fanout counts toward the cap. Search results are bounded, web addresses only, and cached per
+  - A `moa` fanout counts toward the 48-answer cap on both paths. Search results are bounded, web addresses only, and cached per
     service. Searches count against the time limit. Malformed panel files are refused before any call.
   - Saved files are private to your user and never replace an existing file.
 - Fixed: `produce[s]`, an editor's bracket inside a word, was read as a broken citation and stopped the run.

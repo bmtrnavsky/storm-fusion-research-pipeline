@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-742%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-801%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -125,7 +125,8 @@ reads as the seat's own illustration, not a source claim.
 
 The verifier decides whether a report is grounded; you decide what it means. A seat
 report that cites an unknown source or URL, or none at all, raises `CitationError` naming the seat and
-every mismatch, and the run fails closed instead of handing you the report. The verifier
+every mismatch, and that report is never used. The Hermes tool asks that model once more; after a second failure, or the first
+in `run_panel.py`, the run stops. The verifier
 holds precision and recall at 1.0 on a closed labeled ledger plus an independent
 held-out set from another domain.
 
@@ -164,7 +165,7 @@ appendix.
 
 **The run stops** if any answer is missing, unknown or counted twice, or if the judge's own text
 fails the citation and quote checks. A judge that ignores the format is accepted only when there is
-one answer per POV, none of them objects, and its reply names every seat. The report then says
+one answer per POV, none of them objects, and its reply names every seat (with one POV, the name is not checked). The report then says
 disagreement was not checked.
 
 **One model is not a consensus.** When one model gives every answer, the brief reports where its
@@ -197,7 +198,7 @@ one fails. STORM throws that answer away and tries the backup provider you liste
 model. With no backup, a stalled or swapped call is tried once more, then the run stops. A reply that
 names no model is refused too. `run_panel.py` compares the name your endpoint returns: a different
 model's answer stops the run, unless you accept its name with `--accept-model ASKED=ANSWERED`. For the
-judge, and for an endpoint that names no model, it warns instead.
+judge, it warns instead. When an endpoint names no model, the appendix says so.
 
 Some gateways cut off an answer that sends nothing back for about two minutes. The Hermes tool streams
 its calls to avoid that. `run_panel.py` does not stream yet, so use the Hermes tool for slow models behind
@@ -206,7 +207,7 @@ such a gateway.
 A quote in a model's answer that is not in its source no longer stops the run by itself. Code
 takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source,
 or a citation the check cannot read, does more: the Hermes tool asks the same model the same question once
-more, says so in the appendix and keeps the first answer in the result. A second failure stops the run.
+more, says so in the appendix and keeps the first answer in the result. A second failure stops the run, and so does running out of extra tries: a quarter of the answers, at least two.
 `run_panel.py` stops at the first one.
 
 `evals/planted_dissent.py` tests dissent on real models: ten cases with one planted objection
@@ -355,7 +356,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (742 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (801 passed)._
 
 ## Built by
 

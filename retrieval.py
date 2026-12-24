@@ -243,7 +243,10 @@ def redact(text: str, *secrets: str) -> str:
     text = re.sub(
         r"(?i)([\w-]*(?:api[-_]?key|subscription[-_]token|access[-_]token|auth[-_]token|secret|password|\btoken)"
         r"[\"']?\s*[=:]\s*[\"']?)(?!\[removed\])[^\s\"'&,;}]+", r"\1[removed]", text)
-    text = re.sub(r"\b(?:sk|pk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{8,}", "[removed]", text)
+    text = re.sub(r"(?i)(\bauthorization[\"']?\s*[=:]\s*[\"']?(?:(?:token|api[-_]?key)\s+)?)(?!bearer\b|basic\b|\[removed\])"
+                  r"[^\s\"',;}]+", r"\1[removed]", text)
+    text = re.sub(r"(?i)([?&](?:key|sig|signature|auth)=)(?!\[removed\])[^\s\"'&]+", r"\1[removed]", text)
+    text = re.sub(r"\b(?:(?:sk|pk|rk|ghp|gho|xox[abp]|hf|gsk|xai)[-_]|AIza)[A-Za-z0-9_-]{8,}", "[removed]", text)
     return re.sub(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^/\s@]{1,300}@", r"\1[removed]@", text)
 
 
@@ -307,7 +310,7 @@ class HttpSearchRetriever:
         except urllib.error.URLError as exc:
             raise RetrievalError(redact(f"search unreachable: {exc.reason}", self.api_key)) from None
         except ValueError as exc:
-            raise RetrievalError(f"search returned non-JSON: {exc}") from None
+            raise RetrievalError(redact(f"search returned non-JSON: {exc}", self.api_key)) from None
 
         if isinstance(data.get("web"), dict):
             raw = data["web"].get("results") or []
@@ -403,7 +406,7 @@ class DuckDuckGoRetriever:
                 retryable=exc.code in self.RETRYABLE_STATUS,
             ) from None
         except urllib.error.URLError as exc:
-            raise _RetryableSearch(f"search unreachable: {exc.reason}") from None
+            raise _RetryableSearch(redact(f"search unreachable: {exc.reason}")) from None
 
     def _parse(self, html: str, top_k: int) -> list[Source]:
         results = []
