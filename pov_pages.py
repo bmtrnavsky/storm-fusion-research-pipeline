@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+from difflib import SequenceMatcher
 
 if __package__:
     from .citations import CitationError, extract_citations, format_sources, verify_citations
@@ -179,6 +180,58 @@ def own_words(text: str) -> dict:
         "objections": _line(raw) or None,
         "objects": bool(raw.strip()) and not _means_none(raw),
     }
+
+
+# --- one chance to fix quote marks ----------------------------------------------------------
+
+QUOTE_RULE = (
+    "\nUse quotation marks only around words copied exactly from a source above, with its [S#] in "
+    "the same sentence. Write your own suggested wording and your emphasis without quotation marks."
+)
+# How much of the objection's wording has to survive a fix that should only touch quote marks.
+SAME_ANSWER = 0.6
+
+
+def can_fix_quotes(problems: list[str]) -> bool:
+    """True when every problem is formatting. An invented source or URL is never sent back."""
+    return bool(problems) and all(p.startswith(("quote ", "unrecognized citation marker")) for p in problems)
+
+
+def quote_fix_prompt(prompt: str, answer: str, problems: list[str]) -> str:
+    listed = "\n".join(f"- {p}" for p in problems)
+    return (
+        f"{prompt}\n\n=== YOUR ANSWER ===\n{answer}\n\n=== PROBLEMS ===\n{listed}\n\n"
+        "Return your full answer again with only these problems fixed. Keep every position, "
+        "objection, number and reason in the same words. Use quotation marks only around words "
+        "copied exactly from a source, with its [S#] in the same sentence. For your own wording, "
+        "emphasis or a paraphrase, remove the quotation marks. Write markers only as [S1] or "
+        "[S1, S2]. Keep the closing lines. Return only the answer."
+    )
+
+
+def _words(text: str | None) -> list[str]:
+    return re.findall(r"\w+", (text or "").lower())
+
+
+def check_quote_fix(before: str, after: str, who: str) -> None:
+    """Stop the run when a quote fix dropped or reworded what the voice objected to."""
+    old, new = own_words(before), own_words(after)
+    kept = old["objections"] is None or (
+        old["objects"] <= new["objects"]
+        and SequenceMatcher(None, _words(old["objections"]), _words(new["objections"]), False).ratio() >= SAME_ANSWER
+    )
+    same = SequenceMatcher(None, _words(before), _words(after), False).ratio()
+    if not kept or same < SAME_ANSWER:
+        raise PageError(f"{who}: the quote fix changed the answer, not only its quote marks",
+                        "quote_fix_changed_answer")
+
+
+def fixes_note(reports: list[dict]) -> str:
+    count = sum("original" in r for r in reports)
+    if not count:
+        return ""
+    some = "1 answer was sent back once to fix its" if count == 1 else f"{count} answers were sent back once to fix their"
+    return f"{some} quote marks. The originals are saved in seat_reports."
 
 
 def _hide_names(text: str, names: set[str], question: str, table: dict[str, str]) -> str:

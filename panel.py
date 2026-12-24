@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,12 @@ from typing import Any
 if __package__:
     from .citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
     from . import pov_pages as pov
+    from .parallel import CallTimeout, bounded, check_parallel, run_jobs
     from .retrieval import RetrievalError, compose_query, make_retriever
 else:  # imported as a top-level module (pytest, run_panel.py, ad-hoc scripts)
     from citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
     import pov_pages as pov
+    from parallel import CallTimeout, bounded, check_parallel, run_jobs
     from retrieval import RetrievalError, compose_query, make_retriever
 
 logger = logging.getLogger(__name__)
@@ -29,8 +32,11 @@ logger = logging.getLogger(__name__)
 # Sharing the generation budget is what silently emptied the judge.
 JUDGE_DEFAULT_MAX_TOKENS = 8192
 MIN_JUDGE_MAX_TOKENS = 512
-# Hermes gives a plugin call 30 seconds unless it asks for more. Reasoning models need longer.
-CALL_TIMEOUT_SECONDS = 600
+# Hermes gives a plugin call 30 seconds unless it asks for more. Reasoning models need longer,
+# and a stalled call has to give way to a backup provider. The grace lets the host's own error
+# arrive first.
+CALL_TIMEOUT_SECONDS = 240
+TIMEOUT_GRACE_SECONDS = 10
 
 
 class PanelError(RuntimeError):
@@ -100,13 +106,67 @@ def _parsed(result: Any) -> dict | None:
     return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
 
 
+def _model_name(value: Any) -> str:
+    """The bare model name: no vendor prefix, no ":variant", no "-latest"."""
+    name = str(value or "").rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
+    return name.removesuffix("-latest")
+
+
 def _swapped(slot: dict, result: Any) -> str:
-    """A note when the host answered with another model. Hermes may fall back on an error."""
-    asked = str(slot.get("model") or "").rsplit("/", 1)[-1].split(":", 1)[0].lower()
-    got = str(getattr(result, "model", None) or "").rsplit("/", 1)[-1].lower()
-    if not asked or not got or asked in got or got in asked or slot.get("provider") == "moa":
+    """Why this is not the model that was asked for, or "".
+
+    Hermes can fall back to another model on an error. A date or version stamp after the
+    same name is the same model; "-flash" or "-mini" is not. An outside engine picks its own
+    models, so it is exempt.
+    """
+    asked, got = _model_name(slot.get("model")), _model_name(getattr(result, "model", None))
+    if not asked or not got or pov.is_engine(slot):
         return ""
-    return f"{slot['model']} was asked for, but {result.model} answered."
+    if re.fullmatch(re.escape(asked) + r"(?:[-@.]?v?\d[\d.-]*)?", got):
+        return ""
+    return f"{slot['model']} was asked for, but {result.model} answered"
+
+
+def check_backups(slots: list[dict]) -> None:
+    """A backup is the same model through another provider, never a different model."""
+    for slot in slots:
+        backups = slot.get("backups")
+        if backups is None:
+            continue
+        if not isinstance(backups, list) or not all(
+            isinstance(b, dict) and b.get("provider") and _model_name(b.get("model")) == _model_name(slot.get("model"))
+            for b in backups
+        ):
+            raise PanelError(
+                f"backups for {slot.get('model')} must be a list of provider/model pairs naming the same model",
+                code="bad_arguments",
+            )
+
+
+def ask_host(call: Any, slot: dict, seconds: float, attempts: list[dict]) -> tuple[Any, dict]:
+    """(result, route) from the slot or its first working backup. Never another model.
+
+    A swapped answer is thrown away. Every failed try goes in ``attempts``.
+    """
+    routes = [slot, *({**slot, **b} for b in slot.get("backups") or [])]
+    failures: list[tuple[dict, Exception]] = []
+    for route in routes:
+        try:
+            result = bounded(lambda r=route: call(r), seconds + TIMEOUT_GRACE_SECONDS)
+            swap = _swapped(route, result)
+            if not swap:
+                return result, route
+            failure: Exception = PanelError(swap, code="model_swapped")
+        except CallTimeout as exc:
+            failure = PanelError(f"{route.get('model')}: {exc}", code="call_timeout")
+        except Exception as exc:  # the next route may still work
+            failure = exc
+        failures.append((route, failure))
+        attempts.append({"model": route.get("model"), "provider": route.get("provider"), "problem": str(failure)[:300]})
+    if len(failures) == 1:
+        raise failures[0][1]
+    tried = "; ".join(f"{r.get('provider') or 'main provider'}: {e}" for r, e in failures)
+    raise PanelError(f"{slot.get('model')} failed on every provider ({tried})", code="model_unavailable")
 
 
 def _was_truncated(result: Any, cap: Any) -> bool:
@@ -219,6 +279,25 @@ def validate_judge_panel(parsed, text: str = "") -> dict:
     return parsed
 
 
+def check_answer(report: dict, sources: list, seat: str, prompt: str, fix: Any) -> None:
+    """The existing citation check, with one chance to fix quote marks. Shared by both paths.
+
+    ``fix(request)`` asks the same model again. The report keeps the original answer, and is
+    marked rejected when the check fails.
+    """
+    try:
+        problems = verify_citations(report["findings"], sources)
+        if pov.can_fix_quotes(problems):
+            before = report["original"] = report["findings"]
+            fixed = fix(pov.quote_fix_prompt(prompt, before, problems))
+            pov.check_quote_fix(before, fixed, seat)
+            report["findings"] = fixed
+        require_clean(report["findings"], sources, seat=seat)
+    except (CitationError, PanelError, pov.PageError) as exc:
+        report["rejected"] = str(exc)  # kept, but never usable
+        raise
+
+
 def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources=None,
                  table: dict | None = None) -> dict:
     """Validate the judge's reply for either path. Shared by the plugin and run_panel.py."""
@@ -305,6 +384,18 @@ PANEL_TOOL_SCHEMA = {
                     "properties": {
                         "provider": {"type": "string"},
                         "model": {"type": "string"},
+                        "backups": {
+                            "type": "array",
+                            "description": (
+                                "The same model through other providers, tried in order when the "
+                                "first one fails, stalls, or answers with a different model."
+                            ),
+                            "items": {
+                                "type": "object",
+                                "properties": {"provider": {"type": "string"}, "model": {"type": "string"}},
+                                "required": ["provider", "model"],
+                            },
+                        },
                         "engine": {
                             "type": "boolean",
                             "description": (
@@ -376,7 +467,11 @@ PANEL_TOOL_SCHEMA = {
             },
             "timeout": {
                 "type": "number",
-                "description": "Seconds allowed for each model call (default 600).",
+                "description": "Seconds allowed for each model call (default 240).",
+            },
+            "max_parallel": {
+                "type": "integer",
+                "description": "Model calls to run at once, 1 to 16 (default 6).",
             },
             "top_k": {
                 "type": "integer",
@@ -421,6 +516,7 @@ def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False)
                 f"Answer these questions from this seat's viewpoint only:\n{questions}\n"
                 f"{grounding}\n"
                 "End with 3-5 key findings."
+                f"{pov.QUOTE_RULE if closing and sources else ''}"
                 f"{pov.CLOSING_LINES if closing else ''}"
             ),
         }
@@ -454,6 +550,11 @@ def _judge_prompt(topic: str, reports: list[dict], sources=None) -> str:
 def _hint(exc: Exception, lineup: list, judge: dict) -> str:
     """Plain-language next step for a failed run. Never swaps models for the user."""
     text = str(exc).lower()
+    if getattr(exc, "code", None) in ("model_swapped", "model_unavailable", "call_timeout"):
+        return (
+            "The model you picked did not answer, and nothing was swapped in. Add backups to its "
+            "slot (the same model through another provider), or pick a replacement."
+        )
     if isinstance(exc, pov.PageError):
         return (
             "The run stopped so that no objection is lost. The answers already paid for are "
@@ -504,6 +605,11 @@ def make_panel_handler(ctx: Any):
             max_tokens, judge_max_tokens = resolve_budgets(max_tokens, judge_max_tokens)
             pages_on, kind = pov.read_settings(args)
             all_voices = pov.expand_voices(lineup)
+            check_backups([v["slot"] for v in all_voices] + [s for s in (args.get("merge"), judge) if s])
+            try:
+                workers = check_parallel(args.get("max_parallel"))
+            except ValueError as exc:
+                raise PanelError(str(exc), code="bad_arguments") from None
             if not pages_on and any(slot.get("moa") for slot in lineup):
                 raise PanelError(
                     "a moa block needs POV pages on in this tool; list the models as separate slots",
@@ -582,27 +688,41 @@ def make_panel_handler(ctx: Any):
         pages: list[dict] = []
         usage: list[dict] = []
         synthesis_usage: list[dict] = []
-        swaps: list[str] = []
+        attempts: list[dict] = []
+        rerouted: list[str] = []
 
-        def structured(slot: dict, instructions: str, schema: dict, step: str, name: str) -> Any:
+        def ask(slot: dict, call: Any) -> Any:
+            """One model call, from the slot's provider or an approved backup."""
+            result, route = ask_host(call, slot, timeout, attempts)
+            if route is not slot:
+                rerouted.append(
+                    f"{slot['model']} did not answer through {slot.get('provider') or 'the main provider'}, "
+                    f"so {route['provider']} answered with the same model."
+                )
+            return result
+
+        def structured(slot: dict, instructions: str, schema: dict, step: str, name: str, number: int = 0) -> Any:
             """One merge or judge call. Both use the judge budget and stop if cut off."""
             started = time.monotonic()
-            result = ctx.llm.complete_structured(
-                instructions=instructions,
-                input=[{"type": "text", "text": "Synthesize per instructions."}],
-                json_schema=schema,
-                schema_name=name,
-                provider=slot.get("provider"),
-                model=slot.get("model"),
-                temperature=temperature,
-                max_tokens=judge_max_tokens,
-                timeout=timeout,
-                purpose=f"storm-fusion-research.{step}",
+            result = ask(
+                slot,
+                lambda route: ctx.llm.complete_structured(
+                    instructions=instructions,
+                    input=[{"type": "text", "text": "Synthesize per instructions."}],
+                    json_schema=schema,
+                    schema_name=name,
+                    provider=route.get("provider"),
+                    model=route.get("model"),
+                    temperature=temperature,
+                    max_tokens=judge_max_tokens,
+                    timeout=timeout,
+                    purpose=f"storm-fusion-research.{step}",
+                ),
             )
-            swaps.append(_swapped(slot, result))
             synthesis_usage.append(
                 {
                     "step": step,
+                    "pov": number or None,
                     "model": f"{result.provider}/{result.model}",
                     "tokens": getattr(getattr(result, "usage", None), "total_tokens", None),
                     "seconds": round(time.monotonic() - started, 1),
@@ -616,75 +736,90 @@ def make_panel_handler(ctx: Any):
                 )
             return result
 
+        def seat_call(seat: dict, slot: dict, prompt: str) -> Any:
+            """One seat answer, checked for truncation and emptiness."""
+            result = ask(
+                slot,
+                lambda route: ctx.llm.complete(
+                    [{"role": "user", "content": prompt}],
+                    provider=route.get("provider"),
+                    model=route.get("model"),
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    purpose="storm-fusion-research.run_seat",
+                ),
+            )
+            if _was_truncated(result, max_tokens):
+                raise PanelError(
+                    f"seat '{seat['name']}' was cut off by max_tokens; "
+                    "raise max_tokens and rerun",
+                    code="seat_truncated",
+                )
+            if not (result.text or "").strip():
+                raise PanelError(
+                    f"seat '{seat['name']}' returned an empty report",
+                    code="empty_seat_report",
+                )
+            return result
+
+        # One place per answer and per page, so order never depends on who finishes first.
+        asked = [(n, seat, voice) for n, seat in enumerate(seats, 1) for voice in voices]
+        slots: list = [None] * len(asked)
+        spent: list = [None] * len(asked)
+        made: list = [None] * len(seats)
+
+        def answer(index: int) -> None:
+            number, seat, voice = asked[index]
+            # One global, stable numbering so a seat's [S2] and the judge's [S2] match.
+            prompt = _seat_prompt(topic, seat, all_sources, closing=pages_on)[0]["content"]
+            result = seat_call(seat, voice["slot"], prompt)
+            label = f"{result.provider}/{result.model}"
+            report = slots[index] = {
+                "seat": seat["name"],
+                "model": label,
+                "findings": result.text,
+                "sources": [s.to_dict() for s in all_sources],
+                "pov": f"P{number}",
+                "voice": voice["voice"],
+                "engine": voice["engine"],
+            }
+            used = spent[index] = {"seat": seat["name"], "model": label, "tokens": result.usage.total_tokens}
+            if not retrieval_on:
+                return
+
+            def fix(request: str) -> str:
+                fixed = seat_call(seat, voice["slot"], request)
+                used["tokens"] = (used["tokens"] or 0) + (fixed.usage.total_tokens or 0)
+                return fixed.text
+
+            check_answer(report, all_sources, seat["name"], prompt, fix)
+
+        def merge_page(number: int) -> None:
+            seat = seats[number - 1]
+            mine = [r for r in reports if r["pov"] == f"P{number}"]
+            if len(mine) == 1:
+                made[number - 1] = pov.single_page(f"P{number}", seat, mine[0])
+                return
+            hidden: dict[str, str] = {}
+            merged = structured(
+                merge_slot, pov.merge_prompt(topic, seat, mine, kind, grounded, hidden),
+                pov.page_schema(kind), "merge", "storm.pov_page", number,
+            )
+            made[number - 1] = pov.build_page(_parsed(merged), f"P{number}", seat, mine, kind, grounded, hidden)
+
         try:
-            for number, seat in enumerate(seats, 1):
-                # One global, stable numbering so a seat's [S2] and the judge's
-                # [S2] mean the same source.
-                seat_sources = all_sources
-                pov_id = f"P{number}"
-                mine = []
-                for voice in voices:
-                    slot = voice["slot"]
-                    result = ctx.llm.complete(
-                        _seat_prompt(topic, seat, seat_sources, closing=pages_on),
-                        provider=slot.get("provider"),
-                        model=slot.get("model"),
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        timeout=timeout,
-                        purpose="storm-fusion-research.run_seat",
-                    )
-                    swaps.append(_swapped(slot, result))
-                    if _was_truncated(result, max_tokens):
-                        raise PanelError(
-                            f"seat '{seat['name']}' was cut off by max_tokens; "
-                            "raise max_tokens and rerun",
-                            code="seat_truncated",
-                        )
-                    if not (result.text or "").strip():
-                        raise PanelError(
-                            f"seat '{seat['name']}' returned an empty report",
-                            code="empty_seat_report",
-                        )
-                    label = f"{result.provider}/{result.model}"
-                    mine.append(
-                        {
-                            "seat": seat["name"],
-                            "model": label,
-                            "findings": result.text,
-                            "sources": [s.to_dict() for s in seat_sources],
-                            "pov": pov_id,
-                            "voice": voice["voice"],
-                            "engine": voice["engine"],
-                        }
-                    )
-                    reports.append(mine[-1])
-                    if retrieval_on:
-                        try:
-                            require_clean(result.text, seat_sources, seat=seat["name"])
-                        except CitationError as exc:
-                            mine[-1]["rejected"] = str(exc)  # kept, but never usable
-                            raise
-                    usage.append(
-                        {
-                            "seat": seat["name"],
-                            "model": label,
-                            "tokens": result.usage.total_tokens,
-                        }
-                    )
-                if not pages_on:
-                    continue
-                if len(mine) == 1:
-                    pages.append(pov.single_page(pov_id, seat, mine[0]))
-                    continue
-                hidden: dict[str, str] = {}
-                merged = structured(
-                    merge_slot, pov.merge_prompt(topic, seat, mine, kind, grounded, hidden),
-                    pov.page_schema(kind), "merge", "storm.pov_page",
-                )
-                pages.append(
-                    pov.build_page(_parsed(merged), pov_id, seat, mine, kind, grounded, hidden)
-                )
+            try:
+                run_jobs([lambda i=i: answer(i) for i in range(len(asked))], workers)
+            finally:
+                reports.extend(filter(None, slots))
+                usage.extend(filter(None, spent))
+            if pages_on:
+                try:
+                    run_jobs([lambda n=n: merge_page(n) for n in range(1, len(seats) + 1)], workers)
+                finally:
+                    pages.extend(filter(None, made))
+                    synthesis_usage.sort(key=lambda u: u["pov"] or 0)
             hidden = {}
             if pages_on:
                 judged = structured(
@@ -701,7 +836,7 @@ def make_panel_handler(ctx: Any):
             )
             merges = [u for u in synthesis_usage if u["step"] == "merge"]
             merge_note = merge_note if merges else ""
-            run_note = " ".join([merge_note, *dict.fromkeys(filter(None, swaps))]).strip()
+            run_note = " ".join(filter(None, [merge_note, *dict.fromkeys(rerouted), pov.fixes_note(reports)]))
             report = pov.render_report(
                 topic, panel, pages if pages_on else None, kind, run_note, grounded, reports
             )
@@ -716,6 +851,7 @@ def make_panel_handler(ctx: Any):
                     "hint": _hint(exc, lineup, judge),
                     "seat_reports": reports,
                     "pov_pages": pages,
+                    "attempts": attempts,
                 },
                 ensure_ascii=False,
             )
@@ -728,6 +864,7 @@ def make_panel_handler(ctx: Any):
                     "hint": _hint(exc, lineup, judge),
                     "seat_reports": reports,
                     "pov_pages": pages,
+                    "attempts": attempts,
                 },
                 ensure_ascii=False,
             )
@@ -753,6 +890,7 @@ def make_panel_handler(ctx: Any):
                 "seat_reports": reports,
                 "usage": usage,
                 "synthesis_usage": synthesis_usage,
+                "attempts": attempts,
                 "budgets": {"generation": max_tokens, "judge": judge_max_tokens},
                 "retrieval": {
                     "mode": "on" if retrieval_on else "off",

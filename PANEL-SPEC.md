@@ -50,7 +50,8 @@ the POV page across voices. The panel judge synthesizes across POVs.
 slot may itself be a Fusion or MoA call, which fans out again to its own models and merges
 them before returning one answer. That answer is one voice, and its inner dissent is not
 visible. Calls per run: seats x slots x inner models, plus one inner merge per engine slot,
-plus one POV merge per seat with more than one voice, plus the judge. Hermes MoA allows one inner level only (a preset's
+plus one POV merge per seat with more than one voice, plus the judge. With retrieval on, add up
+to one quote fix per answer. Hermes MoA allows one inner level only (a preset's
 aggregator cannot be another MoA preset). A MoA preset as a slot
 (`provider: moa`) is unverified on the plugin path, so list the preset's
 reference models as separate slots.
@@ -133,8 +134,21 @@ dissent not visible. Neither is ever reported as agreement. If that voice stated
 it gets an ID like any other. If the judge answers such a run in
 the old format, the run is accepted and the report says POV disagreement was not checked.
 
-**Swapped models.** Hermes can answer with a fallback model after an error. The report names the
-model asked for and the one that answered. Read a swapped voice as the model that answered.
+**Swapped models.** Hermes can answer with a fallback model after an error. That answer is thrown
+away. A slot, the merge and the judge can each list `backups`: the same model through other
+providers, tried in order when a call fails, stalls past `timeout` (240 seconds), or comes back
+from a different model. If every route fails the run stops with `model_swapped`,
+`call_timeout` or `model_unavailable`. A date stamp after the same name is not a swap. Outside
+engines are exempt, because they choose their own models. `run_panel.py` calls your endpoint
+directly and does not check which model a router used.
+
+**Speed.** All answers run together, then all merges, then the judge, `max_parallel` at a time
+(default 6). After a failure, calls still waiting are not started.
+
+**Quote fixes.** An answer whose only citation problems are quote marks or marker format goes
+back to the same model once. The check afterward is just as strict. An invented source or URL
+stops the run at once. The original is kept in `original`. If the fix drops or rewords the
+objection, the run stops with `quote_fix_changed_answer`.
 
 **Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt
 unchanged, and the report says dissent was not checked.

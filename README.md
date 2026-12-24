@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-484%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-515%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -123,8 +123,8 @@ variants all resolve to the source the model meant. A `[example]`-marked passage
 reads as the seat's own illustration, not a source claim.
 
 The verifier decides whether a report is grounded; you decide what it means. A seat
-report that fails these checks raises `CitationError` naming the seat and every
-mismatch, and the run fails closed instead of handing you the report. The verifier
+report that still fails these checks after one quote fix raises `CitationError` naming the seat and
+every mismatch, and the run fails closed instead of handing you the report. The verifier
 holds precision and recall at 1.0 on a closed labeled ledger plus an independent
 held-out set from another domain.
 
@@ -162,9 +162,18 @@ counts as one voice, labeled, with its inner dissent not visible.
 |---|---|---|
 | Turn pages off | `"pov_pages": false` | `--no-pov-pages` |
 | Pick the merge model | `"merge": {"model": "<id>"}` | `--merge-model <id>` |
+| Backup provider for a model | `"backups": [{"provider": "...", "model": "..."}]` on a slot | Hermes tool only |
+| Calls to run at once | `"max_parallel": 6` | `--max-parallel 6` |
 | Research question | `"question_type": "research"` | panel file only |
 
 With no merge model set, the judge model does the merging and the report says so.
+
+**The models you pick are the models that answer.** Hermes can fall back to another model when
+one fails. STORM throws that answer away, tries the backup provider you listed for the same
+model, and stops if none works.
+
+An answer with a bad quote goes back to the same model once to fix its quote marks. The check
+does not get easier, and an invented source still stops the run.
 
 `evals/planted_dissent.py` measures this: ten cases with one planted objection each, the same
 answers through the old path and the new one, and a blind packet for a grader. Results are
@@ -311,7 +320,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (484 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (515 passed)._
 
 ## Built by
 

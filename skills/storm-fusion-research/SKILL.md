@@ -97,7 +97,9 @@ the lineup, one merge call turns each seat's answers into a POV page, and the to
 the report, the pages and every raw answer in one round trip. Ask the human for a merge model
 (`merge`); with none, the judge model merges and the report says so. Set `question_type` to
 `research` for a pure research question. Mark any other engine that merges internally with
-`engine: true`.
+`engine: true`. Ask the human for a backup provider per model and pass it as `backups` on the
+slot (same model, other provider). If the run stops on `model_swapped`, `call_timeout` or
+`model_unavailable`, the human picks the replacement. Never pick one yourself.
 A MoA preset goes in the lineup as `provider: moa` with the preset name as `model`; if that
 is refused, list the preset's reference models as separate slots instead. Lineups may differ
 per seat only by separate tool calls per seat group.

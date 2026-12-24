@@ -59,7 +59,7 @@ breaks."
 - Seat subagents: a markdown file in `.opencode/agents/` with `mode: subagent` and an optional
   `model: provider/model-id`. A subagent uses the calling agent's model if you leave `model` out.
 - Parallel subagents are not clearly documented, so for mode 2 expect the seats may run one at a
-  time. Mode 3 through `run_panel.py` does not depend on subagents, because it is a plain script (it makes its calls one after another).
+  time. Mode 3 through `run_panel.py` does not depend on subagents, because it is a plain script.
 
 ## OpenWork
 

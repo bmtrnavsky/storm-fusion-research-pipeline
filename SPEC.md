@@ -26,7 +26,7 @@ prints the plan and the call count first.
 When more than one model answers from a seat, one merge call writes a page: positions,
 recommendation, pros and cons, dissent. The judge reads the pages and must carry every dissent
 ID. The report reads recommendation, pros and cons, dissent. A lost voice or dissent stops the
-run. An outside engine is one voice with its inner dissent not visible. On by default;
+run. So does an answer from a model you did not pick. An outside engine is one voice with its inner dissent not visible. On by default;
 `pov_pages: false` turns it off. Details: `PANEL-SPEC.md`.
 
 ## Gates (you decide, judge recommends)

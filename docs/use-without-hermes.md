@@ -154,6 +154,10 @@ its `report` field.
 - `"question_type": "research"` reports findings and weak spots in place of pros and cons.
 - `"engine": true` on a slot marks an endpoint that merges several models internally. It
   counts as one voice. OpenRouter Fusion is detected without it.
+- `--max-parallel N` sets how many calls run at once (default 6). Lower it if your provider
+  returns rate-limit errors.
+- With retrieval on, an answer with a bad quote goes back to the same model once. `--dry-run`
+  shows how many extra calls that could add.
 - `--answers result.json` reuses the raw answers from an earlier `run_panel.py` result, so only the merge and
   judge calls are made. The topic, seats and lineup have to match.
 

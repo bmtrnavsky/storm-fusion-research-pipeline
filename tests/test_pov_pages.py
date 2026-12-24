@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import threading
+import time
 import urllib.request
 
 import pytest
@@ -154,7 +156,8 @@ def test_one_merge_call_per_multi_voice_pov(go):
     )
     res, calls = go(sp, judged=judged)
     assert res["success"], res
-    assert kinds(calls) == ["voice", "voice", "merge"] * 2 + ["judge"]
+    # Voices run together, then the merges, then the judge. Never out of that order.
+    assert kinds(calls) == ["voice"] * 4 + ["merge"] * 2 + ["judge"]
     assert [p["pov"] for p in res["pov_pages"]] == ["P1", "P2"]
 
 
@@ -859,23 +862,30 @@ class HostLLM:
 def test_hermes_calls_ask_for_a_long_enough_timeout():
     llm = HostLLM()
     assert json.loads(panel.make_panel_handler(FakeCtx(llm))(spec()))["success"]
-    assert llm.timeouts == [panel.CALL_TIMEOUT_SECONDS] * 4 and panel.CALL_TIMEOUT_SECONDS >= 300
+    assert llm.timeouts == [panel.CALL_TIMEOUT_SECONDS] * 4 and panel.CALL_TIMEOUT_SECONDS >= 240
     llm = HostLLM()
     panel.make_panel_handler(FakeCtx(llm))(spec(timeout=45))
     assert set(llm.timeouts) == {45}
 
 
 @pytest.mark.parametrize("asked", ["model-b", "judge-model"])
-def test_a_model_the_host_swapped_is_named_in_the_report(asked):
+def test_a_model_the_host_swapped_stops_the_run(asked):
     res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM({asked: "stand-in-9"})))(spec()))
-    assert res["success"]
-    assert f"{asked} was asked for, but stand-in-9 answered" in res["report"]
+    assert not res["success"] and res["code"] == "model_swapped"
+    assert asked in res["error"] and "stand-in-9" in res["error"]
+    assert "stand-in-9" not in json.dumps(res["seat_reports"])
+
+
+@pytest.mark.parametrize("got", ["model-b-flash", "model", "model-b-mini-2026-11-01"])
+def test_a_smaller_or_shorter_name_is_still_a_swap(got):
+    res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM({"model-b": got})))(spec()))
+    assert not res["success"] and res["code"] == "model_swapped"
 
 
 def test_a_dated_or_prefixed_model_id_is_not_a_swap():
     swap = {"model-b": "model-b-2026-11-01", "judge-model": "vendor/judge-model"}
     res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM(swap)))(spec()))
-    assert "was asked for" not in res["report"]
+    assert res["success"], res
 
 
 def test_a_voices_own_words_appear_once_under_dissent(go):
@@ -887,3 +897,175 @@ def test_a_voices_own_words_appear_once_under_dissent(go):
     assert section.count("The floor load rating fails") == 1
     for n in "123":
         assert f"P1-B{n}" in section and f"Fix {n}" in section and f"Reason {n}" in section
+
+
+# --- backups, speed, and the one-time quote fix --------------------------------------------
+
+
+class RouteLLM(HostLLM):
+    """Answers depend on the provider: a dict of provider -> model name, or an exception."""
+
+    def __init__(self, routes, sleep=0.0):
+        super().__init__()
+        self.routes, self.sleep, self.asked, self.live, self.peak = routes, sleep, [], 0, 0
+        self.lock = threading.Lock()
+
+    def _go(self, kw):
+        with self.lock:
+            self.asked.append((kw.get("provider"), kw["model"]))
+            self.live += 1
+            self.peak = max(self.peak, self.live)
+        try:
+            route = self.routes.get(kw.get("provider"))
+            if callable(route):
+                route()
+            elif isinstance(route, Exception):
+                raise route
+            time.sleep(self.sleep)
+            return route if isinstance(route, str) else kw["model"]
+        finally:
+            with self.lock:
+                self.live -= 1
+
+    def complete(self, messages, **kw):
+        res = super().complete(messages, **kw)
+        res.model, res.provider = self._go(kw), kw.get("provider") or "main"
+        return res
+
+    def complete_structured(self, **kw):
+        res = super().complete_structured(**kw)
+        res.model, res.provider = self._go(kw), kw.get("provider") or "main"
+        return res
+
+
+def hermes(llm, sp):
+    return json.loads(panel.make_panel_handler(FakeCtx(llm))(sp))
+
+
+def with_backup():
+    sp = spec()
+    sp["lineup"][1] = {"provider": "first", "model": "model-b",
+                       "backups": [{"provider": "second", "model": "vendor/model-b"}]}
+    return sp
+
+
+@pytest.mark.parametrize("trouble", ["stand-in-9", RuntimeError("503 overloaded")])
+def test_backup_provider_answers_with_the_same_model(trouble):
+    llm = RouteLLM({"first": trouble})
+    res = hermes(llm, with_backup())
+    assert res["success"], res
+    assert res["seat_reports"][1]["model"] == "second/vendor/model-b"
+    assert "model-b did not answer through first" in res["report"]
+    assert res["attempts"][0]["provider"] == "first"
+
+
+def test_run_stops_when_every_route_fails():
+    res = hermes(RouteLLM({"first": "stand-in-9", "second": RuntimeError("down")}), with_backup())
+    assert not res["success"] and "first" in res["error"] and "second" in res["error"]
+    assert res["code"] == "model_unavailable"
+
+
+def test_a_stalled_call_moves_to_the_backup(monkeypatch):
+    monkeypatch.setattr(panel, "TIMEOUT_GRACE_SECONDS", 0)
+    started = time.monotonic()
+    res = hermes(RouteLLM({"first": lambda: time.sleep(5)}), {**with_backup(), "timeout": 0.2})
+    assert res["success"], res
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("backups", [[{"provider": "x", "model": "other-model"}], [{"model": "model-b"}], "x"])
+def test_a_backup_must_be_the_same_model_somewhere_else(backups):
+    sp = spec()
+    sp["lineup"][1]["backups"] = backups
+    llm = RouteLLM({})
+    res = hermes(llm, sp)
+    assert res["code"] == "bad_arguments" and not llm.asked
+
+
+def test_answers_run_together_up_to_the_limit():
+    sp = spec(("m-1", "m-2", "m-3", "m-4"))
+    sp["seats"] = [{"name": f"s{i}", "brief": "b"} for i in range(2)]
+    for limit in (1, 4):
+        llm = RouteLLM({}, sleep=0.03)
+        hermes(llm, {**sp, "max_parallel": limit})
+        assert llm.peak == limit
+    assert hermes(RouteLLM({}), {**sp, "max_parallel": 0})["code"] == "bad_arguments"
+
+
+def test_order_does_not_depend_on_who_answers_first(go, monkeypatch):
+    """Voice A is the slowest, and still Voice A."""
+    class Slow(dict):
+        def get(self, model, default=None):
+            time.sleep(0.08 if model == "model-a" else 0)
+            return f"text of {model}"
+
+    res, _ = go(spec(), voices=Slow(x=1))
+    assert [r["findings"] for r in res["seat_reports"]] == ["text of model-a", "text of model-b"]
+
+
+def test_a_failure_does_not_start_the_calls_still_waiting():
+    sp = spec(("m-1", "m-2", "m-3", "m-4"), max_parallel=1)
+    sp["lineup"][0]["provider"] = "down"
+    llm = RouteLLM({"down": RuntimeError("no")})
+    assert not hermes(llm, sp)["success"]
+    assert len(llm.asked) == 1
+
+
+BAD_QUOTE = 'It "doubles output" today [S1].\nBOTTOM LINE: Wait.\nOBJECTIONS: The floor will fail under two stations.'
+FIXED = "It doubles output today, unverified [S1].\nBOTTOM LINE: Wait.\nOBJECTIONS: The floor will fail under two stations."
+
+
+def fixing(first, second):
+    """A voice whose first answer is ``first`` and whose corrected answer is ``second``."""
+    class Voices(dict):
+        def get(self, model, default=None):
+            if model != "model-b":
+                return default
+            self["n"] = self["n"] + 1
+            return first if self["n"] == 1 else second
+
+    return Voices(n=0)
+
+
+def cited(**kw):
+    return dict(pages=page(**CITED), judged=verdict(**CITED), retrieval=True, **kw)
+
+
+def test_a_bad_quote_goes_back_once_and_the_original_is_kept(go):
+    res, calls = go(spec(), **cited(voices=fixing(BAD_QUOTE, FIXED)))
+    assert res["success"], res
+    assert kinds(calls).count("voice") == 3
+    fix = next(c for c in calls if "PROBLEMS" in c["prompt"])
+    assert fix["model"] == "model-b" and "doubles output" in fix["prompt"]
+    report = res["seat_reports"][1]
+    assert report["findings"] == FIXED and report["original"] == BAD_QUOTE
+    assert "1 answer was sent back once to fix its quote marks" in res["report"]
+
+
+def test_the_check_is_as_strict_after_the_fix(go):
+    res, calls = go(spec(), **cited(voices=fixing(BAD_QUOTE, BAD_QUOTE)))
+    assert res["code"] == "citation_mismatch" and kinds(calls).count("voice") == 3
+    assert res["seat_reports"][1]["rejected"]
+
+
+@pytest.mark.parametrize("second", [
+    FIXED.replace("The floor will fail under two stations.", "none"),
+    FIXED.replace("The floor will fail under two stations.", "Some minor points could be looked at later on."),
+    FIXED.split("BOTTOM")[0],
+])
+def test_a_quote_fix_cannot_drop_or_rewrite_the_objection(go, second):
+    res, _ = go(spec(), **cited(voices=fixing(BAD_QUOTE, second)))
+    assert not res["success"] and res["code"] == "quote_fix_changed_answer"
+    assert res["seat_reports"][1]["original"] == BAD_QUOTE
+
+
+@pytest.mark.parametrize("bad", ["Doubles output [S9].", "See https://invented.example.test/x [S1].", "No source at all."])
+def test_an_invented_source_still_stops_at_once(go, bad):
+    res, calls = go(spec(), **cited(voices={"model-b": bad}))
+    assert res["code"] == "citation_mismatch"
+    assert not any("PROBLEMS" in c["prompt"] for c in calls)
+
+
+def test_dry_run_mentions_quote_fixes_and_parallel_calls(tmp_path, capsys):
+    out = dry(tmp_path, capsys, spec(), "--max-parallel", "3")
+    assert "up to 2 more calls" in out and "3 at once" in out

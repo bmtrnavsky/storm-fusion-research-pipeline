@@ -82,7 +82,7 @@ import uuid
 
 if __package__:
     from . import pov_pages as pov
-    from .citations import CitationError, require_clean
+    from .parallel import check_parallel, run_jobs
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -90,6 +90,7 @@ if __package__:
         PanelError,
         _judge_prompt,
         _seat_prompt,
+        check_answer,
         finish_panel,
         parse_panel_json,
         resolve_budgets,
@@ -97,7 +98,7 @@ if __package__:
     from .retrieval import RetrievalError, Source, compose_query, make_retriever
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import pov_pages as pov
-    from citations import CitationError, require_clean
+    from parallel import check_parallel, run_jobs
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -105,6 +106,7 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         PanelError,
         _judge_prompt,
         _seat_prompt,
+        check_answer,
         finish_panel,
         parse_panel_json,
         resolve_budgets,
@@ -558,6 +560,7 @@ def main(argv=None):
         metavar="FILE",
         help="reuse the raw answers saved in an earlier run_panel.py result; only merge and judge calls are made",
     )
+    ap.add_argument("--max-parallel", type=int, help="model calls to run at once, 1 to 16 (default 6)")
     ap.add_argument("--dry-run", action="store_true", help="print prompts, call nothing")
     ap.add_argument(
         "--allow-slot-endpoints",
@@ -613,6 +616,10 @@ def main(argv=None):
         )
         pages_on, kind = pov.read_settings(spec)
         pages_on = pages_on and not args.no_pov_pages
+        try:
+            workers = check_parallel(spec.get("max_parallel") if args.max_parallel is None else args.max_parallel)
+        except ValueError as exc:
+            raise PanelError(str(exc), code="bad_arguments") from None
     except (PanelError, pov.PageError) as exc:
         print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
         return 1
@@ -686,6 +693,10 @@ def main(argv=None):
         slot_merges = f" + {count['slot merge']} slot merges" if count["slot merge"] else ""
         print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + "
               f"{count['merge']} POV merge{'' if count['merge'] == 1 else 's'} + 1 judge")
+        if count["voice"] and args.retrieval != "off":
+            print(f"With retrieval on, an answer with a bad quote is sent back once: up to {count['voice']} "
+                  "more calls.")
+        print(f"Calls run {workers} at once.")
         if count["merge"] and merge_note:
             print(merge_note)
         if not pages_on:
@@ -757,78 +768,105 @@ def main(argv=None):
         return complete(messages, voice["slot"], defaults, args.temperature, gen_max_tokens,
                         args.timeout, args, bindings)
 
-    def synthesize(slot, prompt, step):
+    def synthesize(slot, prompt, step, number=0):
         """One merge or judge call. Returns (parsed_or_None, text)."""
         started = time.monotonic()
         text, model, tokens, _ = complete(
             [{"role": "user", "content": prompt}], slot, defaults, args.temperature,
             judge_max_tokens, args.timeout, args, bindings,
         )
-        synthesis_usage.append({"step": step, "model": model, "tokens": tokens,
+        synthesis_usage.append({"step": step, "pov": number or None, "model": model, "tokens": tokens,
                                 "seconds": round(time.monotonic() - started, 1)})
         return parse_panel_json(text), text
 
-    def record(pov_id, seat, answer, **extra):
+    # One place per answer and per page, so order never depends on who finishes first.
+    asked = [(n, seat, item) for n, seat in enumerate(seats, 1) for item in (voices if pages_on else lineup)]
+    slots, spent, made = [None] * len(asked), [None] * len(asked), [None] * len(seats)
+
+    def record(index, answer, member, messages, **extra):
+        """Keep the answer first, then check it, so nothing paid for is lost."""
+        number, seat, _ = asked[index]
         text, model, tokens, _ = answer
-        reports.append({
+        report = slots[index] = {
             "seat": seat["name"],
             "model": model,
             "findings": text,
             "sources": [s.to_dict() for s in all_sources],
-            "pov": pov_id,
+            "pov": f"P{number}",
             **extra,
-        })
-        usage.append({"seat": seat["name"], "model": model, "tokens": tokens})
+        }
+        used = spent[index] = {"seat": seat["name"], "model": model, "tokens": tokens}
         if not text.strip():
-            reports[-1]["rejected"] = "empty answer"
+            report["rejected"] = "empty answer"
             raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
-        if grounded is not None:
-            try:
-                require_clean(text, all_sources, seat=seat["name"])
-            except CitationError as exc:
-                reports[-1]["rejected"] = str(exc)  # kept, but never usable
-                raise
-        return reports[-1]
+        if grounded is None:
+            return
+
+        def fix(request):
+            fixed, _, more, _ = complete([{"role": "user", "content": request}], member, defaults,
+                                         args.temperature, gen_max_tokens, args.timeout, args, bindings)
+            used["tokens"] = (used["tokens"] or 0) + (more or 0)
+            return fixed
+
+        check_answer(report, all_sources, seat["name"], messages[0]["content"], fix)
+
+    def answer_voice(index):
+        number, seat, voice = asked[index]
+        messages = _seat_prompt(topic, seat, all_sources, closing=True)
+        record(index, ask(f"P{number}", voice, messages), voice["slot"], messages,
+               voice=voice["voice"], engine=voice["engine"])
+
+    def answer_slot(index):
+        """POV pages off: one report per lineup slot, merged in prose when it is a moa slot."""
+        number, seat, slot = asked[index]
+        pov_id = f"P{number}"
+        messages = _seat_prompt(topic, seat, all_sources)
+        members = [v for v in voices if v["slot_index"] == index % len(lineup)]
+        inner = []
+        try:
+            answer = run_slot(
+                messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout, args, bindings,
+                inner, ask=lambda i, _slot: ask(pov_id, members[i], messages),
+            )
+        except Exception as exc:
+            if inner:  # the slot merge failed, but these answers are paid for
+                slots[index] = {"seat": seat["name"], "model": None, "findings": "", "pov": pov_id,
+                                "voice": None, "inner_answers": inner, "rejected": str(exc)}
+            raise
+        finally:
+            for member, text in zip(members, inner):
+                text["voice"] = member["voice"]
+        writer = slot["moa"]["aggregator"] if inner else slot
+        record(index, answer, writer, messages, voice=None if inner else members[0]["voice"],
+               engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
+
+    def merge_page(number):
+        seat, pov_id = seats[number - 1], f"P{number}"
+        mine = [r for r in reports if r["pov"] == pov_id]
+        if len(mine) == 1:
+            made[number - 1] = pov.single_page(pov_id, seat, mine[0])
+            return
+        hidden = {}
+        parsed, _ = synthesize(
+            merge_slot,
+            pov.merge_prompt(topic, seat, mine, kind, grounded, hidden) + json_hint(pov.page_schema(kind)),
+            "merge", number,
+        )
+        made[number - 1] = pov.build_page(parsed, pov_id, seat, mine, kind, grounded, hidden)
 
     try:
-        for number, seat in enumerate(seats, 1):
-            pov_id = f"P{number}"
-            messages = _seat_prompt(topic, seat, all_sources, closing=pages_on)
-            if not pages_on:
-                for index, slot in enumerate(lineup):
-                    members = [v for v in voices if v["slot_index"] == index]
-                    inner = []
-                    try:
-                        answer = run_slot(
-                            messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout,
-                            args, bindings, inner,
-                            ask=lambda i, _slot, m=members: ask(pov_id, m[i], messages),
-                        )
-                    except Exception as exc:
-                        if inner:  # the slot merge failed, but these answers are paid for
-                            reports.append({"seat": seat["name"], "model": None, "findings": "", "pov": pov_id,
-                                            "voice": None, "inner_answers": inner, "rejected": str(exc)})
-                        raise
-                    finally:
-                        for member, text in zip(members, inner):
-                            text["voice"] = member["voice"]
-                    record(pov_id, seat, answer, voice=None if inner else members[0]["voice"],
-                           engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
-                continue
-            mine = [
-                record(pov_id, seat, ask(pov_id, v, messages), voice=v["voice"], engine=v["engine"])
-                for v in voices
-            ]
-            if len(mine) == 1:
-                pages.append(pov.single_page(pov_id, seat, mine[0]))
-                continue
-            hidden = {}
-            parsed, _ = synthesize(
-                merge_slot,
-                pov.merge_prompt(topic, seat, mine, kind, grounded, hidden) + json_hint(pov.page_schema(kind)),
-                "merge",
-            )
-            pages.append(pov.build_page(parsed, pov_id, seat, mine, kind, grounded, hidden))
+        job = answer_voice if pages_on else answer_slot
+        try:
+            run_jobs([lambda i=i: job(i) for i in range(len(asked))], workers)
+        finally:
+            reports.extend(filter(None, slots))
+            usage.extend(filter(None, spent))
+        if pages_on:
+            try:
+                run_jobs([lambda n=n: merge_page(n) for n in range(1, len(seats) + 1)], workers)
+            finally:
+                pages.extend(filter(None, made))
+                synthesis_usage.sort(key=lambda u: u["pov"] or 0)
         hidden = {}
         if pages_on:
             prompt = pov.judge_prompt(topic, seats, pages, reports, kind, grounded, hidden)
@@ -840,7 +878,8 @@ def main(argv=None):
         )
         merges = [u for u in synthesis_usage if u["step"] == "merge"]
         merge_note = merge_note if merges else ""
-        report = pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports)
+        report = pov.render_report(topic, panel, pages if pages_on else None, kind,
+                                   " ".join(filter(None, [merge_note, pov.fixes_note(reports)])), grounded, reports)
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(
