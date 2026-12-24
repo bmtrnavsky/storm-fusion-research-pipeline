@@ -25,6 +25,7 @@ The check is a lower bound on grounding, never an upper bound.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 BRACKET_RE = re.compile(r"\[([^\]]{1,120})\]")
 # A parenthesised marker, `(S9)`. The lookbehind keeps `](S2)` out of the scan, so a
@@ -254,6 +255,9 @@ def _scan_markers(text: str) -> tuple[set[int], list[str]]:
     for match in BRACKET_RE.finditer(text or ""):
         if not _marker_like(match.group(1)):
             continue
+        # "produce[s]" is an editor's bracket inside a word. It names no source.
+        if match.group(1) == "s" and text[: match.start()][-1:].isalpha():
+            continue
         found, bad = _parse_marker_content(match.group(1))
         refs |= found
         issues.extend(bad)
@@ -430,7 +434,13 @@ def _source_text(source) -> str:
         value = getattr(source, name, "")
         if isinstance(value, str) and value.strip():
             parts.append(value)
-    return _normalize_quote(" ".join(parts))
+    return _normalized_source(" ".join(parts))
+
+
+@lru_cache(maxsize=256)
+def _normalized_source(text: str) -> str:
+    """Normalized once per source, not once per quote: a long page is slow to normalize."""
+    return _normalize_quote(text)
 
 
 def _phrase_in(fragment: str, haystack: str) -> bool:

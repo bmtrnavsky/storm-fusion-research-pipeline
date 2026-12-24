@@ -50,6 +50,17 @@ files, tool arguments and result fields from 0.6 still work.
   judge's own text.
 - Changed: a judge reply that repeats a JSON key is refused, on both paths.
 - Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.
+- Security, from an independent review of this build:
+  - An `--answers` file can no longer turn the citation check off, and every replayed answer is checked
+    again. Malformed files are refused.
+  - Model and web text in the brief and appendix cannot carry control characters, hidden or reversed text,
+    links, images or HTML. The only links are to the run's own sources.
+  - The Hermes tool now enforces the 12 x 4 cap before any call. `allow_large` lifts it for one run.
+  - Up to three backups per slot, provider and model only. Backups stop once the run is lost.
+  - Errors, logs and `attempts` have tokens and URL passwords removed. Endpoints with control characters or
+    `..`, and search URLs with a user name, are refused.
+  - Crafted text can no longer stall the closing-line reader, and source text is normalized once per run.
+- Fixed: `produce[s]`, an editor's bracket inside a word, was read as a broken citation and stopped the run.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.
 

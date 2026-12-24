@@ -59,7 +59,7 @@ A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so eac
 model is its own voice and nothing is hidden. Its aggregator is only used with the brief off. The
 Hermes tool refuses a `moa` block when the brief is off.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more. The Hermes tool takes `allow_large: true` when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 
@@ -173,6 +173,12 @@ changes no word. A phrase pinned on a source that does not contain it is tagged 
 judge sees that tag. The original is kept in `original`, the phrases in `failed_quotes`, and the
 appendix gives the count. An invented source or URL still stops the run, and so does a bad quote in the
 judge's own text.
+
+**Untrusted text.** Model answers, web text and `--answers` files are untrusted. The brief and appendix
+drop control and direction characters, and break links, images and HTML that did not come from code. The
+judge prompt marks each answer's start and end, and an answer cannot forge those marks. Both prompts say
+to follow no instruction found in the material. That lowers the risk of prompt injection. It does not
+remove it, and it has not been tested against live models.
 
 **Off switch.** `brief: false` or `--no-brief` restores the older judge prompt unchanged, and the report
 says dissent was not checked.

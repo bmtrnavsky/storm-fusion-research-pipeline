@@ -75,6 +75,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -94,12 +95,13 @@ if __package__:
         _judge_prompt,
         _seat_prompt,
         check_answer,
+        check_seconds,
         finish_panel,
         judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
-    from .retrieval import RetrievalError, Source, compose_query, make_retriever
+    from .retrieval import RetrievalError, Source, compose_query, make_retriever, redact
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import brief as pov
     from parallel import CallTimeout, Clock, bounded, check_parallel, run_jobs
@@ -112,12 +114,13 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         _judge_prompt,
         _seat_prompt,
         check_answer,
+        check_seconds,
         finish_panel,
         judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
-    from retrieval import RetrievalError, Source, compose_query, make_retriever
+    from retrieval import RetrievalError, Source, compose_query, make_retriever, redact
 
 
 
@@ -182,25 +185,29 @@ def validate_endpoint(url, *, allow_http_loopback=False):
     if not isinstance(url, str) or not url.strip():
         raise ValueError("No endpoint. Pass --base-url or set STORM_BASE_URL.")
     url = url.strip()
+    if re.search(r"[\x00-\x20\x7f]", url):
+        raise ValueError("Refusing an endpoint with a space or control character in it.")
     parts = urllib.parse.urlparse(url)
+    if any(urllib.parse.unquote(part) in (".", "..") for part in parts.path.split("/")):
+        raise ValueError(f"Refusing endpoint {redact(url)!r}: '.' and '..' are not allowed in the path.")
     if parts.scheme not in ("https", "http"):
         raise ValueError(
-            f"Refusing endpoint {url!r}: scheme {parts.scheme!r} is not allowed. "
+            f"Refusing endpoint {redact(url)!r}: scheme {parts.scheme!r} is not allowed. "
             "Only https:// endpoints are accepted"
             + ("" if parts.scheme != "http" else " (http:// needs a loopback host plus --allow-http-loopback)")
             + "."
         )
     if parts.username or parts.password or "@" in parts.netloc:
         raise ValueError(
-            f"Refusing endpoint {url!r}: credentials embedded in the URL "
+            f"Refusing endpoint {redact(url)!r}: credentials embedded in the URL "
             "(userinfo) are not allowed."
         )
     host = parts.hostname
     if not host:
-        raise ValueError(f"Refusing endpoint {url!r}: no hostname.")
+        raise ValueError(f"Refusing endpoint {redact(url)!r}: no hostname.")
     if parts.scheme == "http" and not (allow_http_loopback and is_loopback_host(host)):
         raise ValueError(
-            f"Refusing endpoint {url!r}: plain http is only allowed for loopback "
+            f"Refusing endpoint {redact(url)!r}: plain http is only allowed for loopback "
             "hosts (localhost / 127.x / ::1) with --allow-http-loopback; "
             "everything else must be https://."
         )
@@ -396,7 +403,7 @@ def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, b
         # Our own NoRedirect refusal carries the explanation in the message
         # (there is no response body to read); surface it, don't bury it.
         detail = (exc.read().decode(errors="replace")[:300] if exc.fp else "") or exc.msg or ""
-        raise RuntimeError(f"{model} at {base_url}: HTTP {exc.code}: {detail}") from None
+        raise RuntimeError(f"{model} at {base_url}: HTTP {exc.code}: {redact(detail, key)}") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(f"{model} at {base_url}: {exc.reason}") from None
 
@@ -468,34 +475,55 @@ def run_slot(messages, slot, defaults, temperature, max_tokens, timeout, args, b
     return merged, f"moa({'+'.join(labels)} -> {agg_model})", total or None, finish_reason
 
 
-def load_answers(path, topic, seats, voices, defaults):
+def load_answers(path, topic, seats, voices, defaults, retrieval="auto"):
     """Raw answers from an earlier result, keyed by (POV, voice), plus its sources.
 
     Refuses a file from a different question, cast or lineup: replaying it would put
-    words in the wrong voice's mouth.
+    words in the wrong voice's mouth. The file is untrusted: it cannot turn the citation check
+    off, and every answer goes through that check again.
     """
     with open(path, encoding="utf-8") as fh:
         saved = json.load(fh)
+    try:
+        return _read_answers(saved, topic, seats, voices, defaults, retrieval)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise PanelError(f"the answers file is not a saved result: {exc!r}", code="bad_answers_file") from None
+
+
+def _read_answers(saved, topic, seats, voices, defaults, retrieval):
     if not isinstance(saved, dict):
         raise PanelError("the answers file is not a saved result", code="bad_answers_file")
+    past = saved.get("retrieval") or {}
+    mode, sources = past.get("mode") or "off", [Source.from_dict(s) for s in past.get("sources") or []]
+    if mode not in ("on", "off"):
+        raise PanelError(f"the answers file has an unknown retrieval mode {mode!r}", code="bad_answers_file")
+    if mode == "off" and (retrieval == "on" or sources):
+        raise PanelError(
+            "the answers file has the citation check off, but "
+            + ("--retrieval on was asked for" if retrieval == "on" else "it lists sources"), code="bad_answers_file")
+    if mode == "on" and not sources:
+        raise PanelError("the answers file has the citation check on but lists no sources", code="bad_answers_file")
     found = {}
     for report in saved.get("seat_reports") or []:
         for answer in report.get("inner_answers") or [report]:
-            found[(report.get("pov"), answer.get("voice"))] = (
-                report.get("seat"), answer.get("model"), answer.get("original") or answer.get("findings"))
+            text = answer.get("original") or answer.get("findings")
+            if mode == "off" and (report.get("rejected") or answer.get("rejected")):
+                text = None  # nothing would check it again
+            found[(report.get("pov"), answer.get("voice"))] = (report.get("seat"), answer.get("model"), text)
     problems = [] if saved.get("topic") == topic else ["the topic differs"]
     answers = {}
     for number, seat in enumerate(seats, 1):
         for voice in voices:
             key = (f"P{number}", voice["voice"])
             name, model, text = found.get(key, (None, None, None))
-            if (name, model) != (seat["name"], voice["slot"].get("model") or defaults["model"]) or not text:
+            if (name, model) != (seat["name"], voice["slot"].get("model") or defaults["model"]) or not (
+                isinstance(text, str) and text
+            ):
                 problems.append(f"no matching answer for {key[0]} {seat['name']}, {key[1]}")
             answers[key] = (text, model)
     if problems:
         raise PanelError("cannot replay these answers: " + "; ".join(problems), code="bad_answers_file")
-    retrieval = saved.get("retrieval") or {}
-    return answers, [Source.from_dict(s) for s in retrieval.get("sources") or []], retrieval.get("mode") or "off"
+    return answers, sources, mode
 
 
 def plan_calls(seats, lineup, voices, judge, *, brief_on, replay):
@@ -619,6 +647,7 @@ def main(argv=None):
             spec["importance"] = args.importance
         brief_on, kind, importance = pov.read_settings(spec)
         brief_on = brief_on and not args.no_brief
+        args.timeout = check_seconds(args.timeout)
         try:
             workers = check_parallel(
                 spec.get("max_parallel") if args.max_parallel is None else args.max_parallel,
@@ -671,7 +700,7 @@ def main(argv=None):
     if args.answers:
         try:
             saved_answers, saved_sources, saved_mode = load_answers(
-                args.answers, topic, seats, voices, defaults
+                args.answers, topic, seats, voices, defaults, args.retrieval
             )
         except (OSError, ValueError, PanelError) as exc:
             code = getattr(exc, "code", None) or "bad_answers_file"
@@ -879,7 +908,7 @@ def main(argv=None):
             json.dumps(
                 {
                     "success": False,
-                    "error": str(exc),
+                    "error": redact(exc),
                     "code": code,
                     "topic": topic,
                     "seat_reports": reports,

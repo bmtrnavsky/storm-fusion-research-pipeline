@@ -231,6 +231,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         )
 
 
+def redact(text: str, *secrets: str) -> str:
+    """Error text with keys, bearer tokens and URL passwords taken out."""
+    text = str(text)
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[removed]")
+    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"',;}]+", r"\1 [removed]", text)
+    return re.sub(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^/\s@]{1,300}@", r"\1[removed]@", text)
+
+
 class HttpSearchRetriever:
     """SearXNG-compatible JSON search, or Brave's web-search API."""
 
@@ -240,6 +250,10 @@ class HttpSearchRetriever:
             raise RetrievalError(f"refusing search URL scheme {parts.scheme!r}")
         if parts.scheme == "http" and not _loopback(parts.hostname or ""):
             raise RetrievalError("plain http search is only allowed for loopback hosts")
+        if parts.username or parts.password or "@" in parts.netloc:
+            raise RetrievalError("a search URL cannot carry a user name or password; use the search key setting")
+        if re.search(r"[\x00-\x20\x7f]", url):
+            raise RetrievalError("a search URL cannot contain spaces or control characters")
         self.url = url
         self.provider = provider
         self.api_key = api_key

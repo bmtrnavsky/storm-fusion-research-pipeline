@@ -33,6 +33,7 @@ class Clock:
         self.limit = minutes * 60
         self.started = self._mark = time.monotonic()
         self.stages: dict[str, float] = {}
+        self.doomed = False  # set when one answer has failed for good, so others stop retrying
 
     def done(self, stage: str) -> None:
         now = time.monotonic()
