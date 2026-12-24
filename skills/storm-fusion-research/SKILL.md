@@ -43,7 +43,7 @@ MoA (presets under the top-level `moa` key, used as `provider: moa` with the pre
 model lineup per run. Never invent a default lineup. A slot can itself be a Fusion or MoA
 call, which nests the fanout (seats x slots x inner models), so size the cost first.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models x 2 with research on, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 One-time operator setup for per-call model picks (consent-gated, fail-closed without it):
 

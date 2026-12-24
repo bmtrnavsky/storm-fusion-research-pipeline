@@ -15,7 +15,7 @@ files, tool arguments and result fields from 0.6 still work.
 
 - One judge call reads every answer and writes the whole brief, always in this order: answer, pros and
   cons, one section per point of view, who disagreed and why, what nobody knows. Both paths use the
-  same code, `brief.py`. The call count is seats x models + 1, the same as 0.6.
+  same code, `brief.py`. The call count is seats x models x 2 + 1 with research on, and seats x models + 1 without.
 - Every answer is marked agrees, agrees with conditions, or disagrees. The run stops if one is missing,
   unknown or counted twice.
 - Dissent is quoted, never paraphrased. Code finds each quote in the saved answer and prints the whole

@@ -50,7 +50,7 @@ voice from every POV in one call.
 slot may itself be a Fusion or MoA call, which fans out again to its own models and merges
 them before returning one answer. That answer is one voice, and its inner dissent is not
 visible. Calls per run: seats x slots x inner models, plus one inner merge per engine slot,
-plus the judge. Hermes MoA allows one inner level only (a preset's
+plus the judge. With research on, each voice makes one more call, to pick its searches. Hermes MoA allows one inner level only (a preset's
 aggregator cannot be another MoA preset). A MoA preset as a slot
 (`provider: moa`) is unverified on the plugin path, so list the preset's
 reference models as separate slots.
@@ -59,7 +59,7 @@ A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so eac
 model is its own voice and nothing is hidden. Its aggregator is only used with the brief off. The
 Hermes tool refuses a `moa` block when the brief is off.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more, and both count every model in a `moa` block toward 48 answers. The Hermes tool takes `allow_large: true`, up to 240 answers, when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Both paths refuse more, and both count every model in a `moa` block toward 48 answers. The Hermes tool takes `allow_large: true`, up to 240 answers, when the human asks for a bigger run. Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models x 2 with research on, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 

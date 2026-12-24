@@ -226,8 +226,9 @@ If you already run an agent framework, you do not need either path above. Reuse 
 
 ## Costs, in plain terms
 
-A mode 3 run makes `seats x models` seat calls and one judge call. Two seats and three models is
-seven calls. Twelve seats and four models is forty-nine, which is the cap for plain slots: max
+With retrieval on, a mode 3 run makes two calls per answer (`seats x models` answers) and one judge call.
+Two seats and three models is thirteen calls. Twelve seats and four models is ninety-seven. With retrieval off
+it is seven and forty-nine. Twelve by four is the cap for plain slots: max
 12 seats x 4 slots per run. Run `--dry-run`, count the calls it prints, and state the count
 before any live run.
 

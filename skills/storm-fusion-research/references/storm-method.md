@@ -93,7 +93,7 @@ fails closed rather than guessing. Use these principles instead of a fixed list.
 
 **Before every run, check:**
 1. Each model is reachable right now (keys, quotas, rate limits).
-2. You know what a full run costs: seats x models x tokens per seat, plus one judge call.
+2. You know what a full run costs: seats x models x 2 calls with research on, plus one judge call.
    Cap: 12 seats x 4 slots. Run `--dry-run`, count the calls, and state them to the human.
 3. The model supports what its seat needs (long context, tools, structured output).
 4. The provider and model override flags are enabled if you are using the Hermes plugin.

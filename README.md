@@ -277,8 +277,9 @@ From there, size to the importance of the call:
 
 More POV adds angles. More models adds independence. Keep the judge on a different
 model from the seats when you can: a family grading its own output tends to agree
-with it. Cost is seats x models calls, plus one judge. 4 POV x 4 models is 16 + 1 = 17 calls,
-and the largest panel, 12 x 4, is 49. `--dry-run` prints the count.
+with it. With research on, cost is seats x models x 2 calls, plus one judge: each voice picks
+its searches, then answers. 4 POV x 4 models is 32 + 1 = 33 calls, and the largest panel, 12 x 4, is 97.
+With research off it is half that. Extra tries add a few. `--dry-run` prints the count.
 You approve or amend the cast.
 
 ## Architecture
