@@ -478,7 +478,7 @@ def load_answers(path, topic, seats, voices, defaults):
     for report in saved.get("seat_reports") or []:
         for answer in report.get("inner_answers") or [report]:
             found[(report.get("pov"), answer.get("voice"))] = (
-                report.get("seat"), answer.get("model"), answer.get("findings"))
+                report.get("seat"), answer.get("model"), answer.get("original") or answer.get("findings"))
     problems = [] if saved.get("topic") == topic else ["the topic differs"]
     answers = {}
     for number, seat in enumerate(seats, 1):
@@ -693,9 +693,6 @@ def main(argv=None):
         slot_merges = f" + {count['slot merge']} slot merges" if count["slot merge"] else ""
         print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + "
               f"{count['merge']} POV merge{'' if count['merge'] == 1 else 's'} + 1 judge")
-        if count["voice"] and args.retrieval != "off":
-            print(f"With retrieval on, an answer with a bad quote is sent back once: up to {count['voice']} "
-                  "more calls.")
         print(f"Calls run {workers} at once.")
         if count["merge"] and merge_note:
             print(merge_note)
@@ -783,7 +780,7 @@ def main(argv=None):
     asked = [(n, seat, item) for n, seat in enumerate(seats, 1) for item in (voices if pages_on else lineup)]
     slots, spent, made = [None] * len(asked), [None] * len(asked), [None] * len(seats)
 
-    def record(index, answer, member, messages, **extra):
+    def record(index, answer, **extra):
         """Keep the answer first, then check it, so nothing paid for is lost."""
         number, seat, _ = asked[index]
         text, model, tokens, _ = answer
@@ -795,26 +792,17 @@ def main(argv=None):
             "pov": f"P{number}",
             **extra,
         }
-        used = spent[index] = {"seat": seat["name"], "model": model, "tokens": tokens}
+        spent[index] = {"seat": seat["name"], "model": model, "tokens": tokens}
         if not text.strip():
             report["rejected"] = "empty answer"
             raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
-        if grounded is None:
-            return
-
-        def fix(request):
-            fixed, _, more, _ = complete([{"role": "user", "content": request}], member, defaults,
-                                         args.temperature, gen_max_tokens, args.timeout, args, bindings)
-            used["tokens"] = (used["tokens"] or 0) + (more or 0)
-            return fixed
-
-        check_answer(report, all_sources, seat["name"], messages[0]["content"], fix)
+        if grounded is not None:
+            check_answer(report, all_sources, seat["name"])
 
     def answer_voice(index):
         number, seat, voice = asked[index]
         messages = _seat_prompt(topic, seat, all_sources, closing=True)
-        record(index, ask(f"P{number}", voice, messages), voice["slot"], messages,
-               voice=voice["voice"], engine=voice["engine"])
+        record(index, ask(f"P{number}", voice, messages), voice=voice["voice"], engine=voice["engine"])
 
     def answer_slot(index):
         """POV pages off: one report per lineup slot, merged in prose when it is a moa slot."""
@@ -836,8 +824,7 @@ def main(argv=None):
         finally:
             for member, text in zip(members, inner):
                 text["voice"] = member["voice"]
-        writer = slot["moa"]["aggregator"] if inner else slot
-        record(index, answer, writer, messages, voice=None if inner else members[0]["voice"],
+        record(index, answer, voice=None if inner else members[0]["voice"],
                engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
 
     def merge_page(number):
@@ -879,7 +866,7 @@ def main(argv=None):
         merges = [u for u in synthesis_usage if u["step"] == "merge"]
         merge_note = merge_note if merges else ""
         report = pov.render_report(topic, panel, pages if pages_on else None, kind,
-                                   " ".join(filter(None, [merge_note, pov.fixes_note(reports)])), grounded, reports)
+                                   " ".join(filter(None, [merge_note, pov.quotes_note(reports)])), grounded, reports)
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(

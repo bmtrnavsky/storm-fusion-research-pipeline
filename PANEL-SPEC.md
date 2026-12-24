@@ -50,8 +50,7 @@ the POV page across voices. The panel judge synthesizes across POVs.
 slot may itself be a Fusion or MoA call, which fans out again to its own models and merges
 them before returning one answer. That answer is one voice, and its inner dissent is not
 visible. Calls per run: seats x slots x inner models, plus one inner merge per engine slot,
-plus one POV merge per seat with more than one voice, plus the judge. With retrieval on, add up
-to one quote fix per answer. Hermes MoA allows one inner level only (a preset's
+plus one POV merge per seat with more than one voice, plus the judge. Hermes MoA allows one inner level only (a preset's
 aggregator cannot be another MoA preset). A MoA preset as a slot
 (`provider: moa`) is unverified on the plugin path, so list the preset's
 reference models as separate slots.
@@ -145,10 +144,12 @@ directly and does not check which model a router used.
 **Speed.** All answers run together, then all merges, then the judge, `max_parallel` at a time
 (default 6). After a failure, calls still waiting are not started.
 
-**Quote fixes.** An answer whose only citation problems are quote marks or marker format goes
-back to the same model once. The check afterward is just as strict. An invented source or URL
-stops the run at once. The original is kept in `original`. If the fix drops or rewords the
-objection, the run stops with `quote_fix_changed_answer`.
+**Quotes that do not check out.** In a voice's answer, code takes the quote marks off and changes
+no word. A phrase pinned on a source that does not contain it is tagged `(unverified)`, and the
+merge and judge see that tag. The original is kept in `original`, the phrases in `failed_quotes`,
+and the report gives the count. No model is asked to rewrite an answer, because a rewrite can
+drop an objection. An invented source or URL still stops the run, and so does a bad quote in a
+POV page or the verdict.
 
 **Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt
 unchanged, and the report says dissent was not checked.

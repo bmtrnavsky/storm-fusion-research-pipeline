@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
+import signal
 import threading
 import time
 import urllib.request
@@ -1011,61 +1013,100 @@ def test_a_failure_does_not_start_the_calls_still_waiting():
     assert len(llm.asked) == 1
 
 
-BAD_QUOTE = 'It "doubles output" today [S1].\nBOTTOM LINE: Wait.\nOBJECTIONS: The floor will fail under two stations.'
-FIXED = "It doubles output today, unverified [S1].\nBOTTOM LINE: Wait.\nOBJECTIONS: The floor will fail under two stations."
-
-
-def fixing(first, second):
-    """A voice whose first answer is ``first`` and whose corrected answer is ``second``."""
-    class Voices(dict):
-        def get(self, model, default=None):
-            if model != "model-b":
-                return default
-            self["n"] = self["n"] + 1
-            return first if self["n"] == 1 else second
-
-    return Voices(n=0)
+BAD_QUOTE = (
+    'It "doubles output" today [S1]. I would call it "a rebuild" instead.\n'
+    'BOTTOM LINE: Do not add it.\nOBJECTIONS: The "safe" floor rating fails at 1350, above the 1200 limit.'
+)
 
 
 def cited(**kw):
     return dict(pages=page(**CITED), judged=verdict(**CITED), retrieval=True, **kw)
 
 
-def test_a_bad_quote_goes_back_once_and_the_original_is_kept(go):
-    res, calls = go(spec(), **cited(voices=fixing(BAD_QUOTE, FIXED)))
+def bare(text):
+    """The words alone, without quote marks or the tag code adds."""
+    return re.findall(r"\w+", text.replace("(unverified)", ""))
+
+
+def test_a_bad_quote_is_flagged_by_code_and_no_word_changes(go):
+    res, calls = go(spec(), **cited(voices={"model-b": BAD_QUOTE}))
     assert res["success"], res
-    assert kinds(calls).count("voice") == 3
-    fix = next(c for c in calls if "PROBLEMS" in c["prompt"])
-    assert fix["model"] == "model-b" and "doubles output" in fix["prompt"]
+    assert kinds(calls).count("voice") == 2  # nobody is asked to rewrite anything
     report = res["seat_reports"][1]
-    assert report["findings"] == FIXED and report["original"] == BAD_QUOTE
-    assert "1 answer was sent back once to fix its quote marks" in res["report"]
+    assert report["original"] == BAD_QUOTE and bare(report["findings"]) == bare(BAD_QUOTE)
+    # Pinned on a source it is not in: tagged. The voice's own phrase: only unquoted.
+    assert "It doubles output (unverified) today [S1]." in report["findings"]
+    assert "call it a rebuild instead" in report["findings"]
+    assert report["failed_quotes"] == ["doubles output", "a rebuild", "safe"]
+    assert "doubles output (unverified)" in calls[2]["prompt"]
+    assert "3 quotes did not match a source" in res["report"]
 
 
-def test_the_check_is_as_strict_after_the_fix(go):
-    res, calls = go(spec(), **cited(voices=fixing(BAD_QUOTE, BAD_QUOTE)))
-    assert res["code"] == "citation_mismatch" and kinds(calls).count("voice") == 3
+def test_a_real_quote_keeps_its_marks(go):
+    good = 'The study says "pack rate rose 12 percent" [S1]. Call it "ours".'
+    res, _ = go(spec(), **cited(voices={"model-b": good}))
+    assert '"pack rate rose 12 percent" [S1]' in res["seat_reports"][1]["findings"]
+    assert res["seat_reports"][1]["failed_quotes"] == ["ours"]
+
+
+def test_a_note_inside_a_marker_is_moved_out(go):
+    res, _ = go(spec(), **cited(voices={"model-b": "Rate rose [S1, abstract only]."}))
+    assert res["success"], res
+    assert res["seat_reports"][1]["findings"] == "Rate rose [S1] (abstract only)."
+
+
+@pytest.mark.parametrize("bad", ["Doubles output [S9].", "Huge gain [S1][S9999].", "Huge gain [S1, S9999].",
+                                 "See https://invented.example.test/x [S1].", "No source at all."])
+def test_an_invented_source_still_stops_the_run(go, bad):
+    res, _ = go(spec(), **cited(voices={"model-b": bad + ' "x y z"'}))
+    assert res["code"] == "citation_mismatch"
     assert res["seat_reports"][1]["rejected"]
 
 
-@pytest.mark.parametrize("second", [
-    FIXED.replace("The floor will fail under two stations.", "none"),
-    FIXED.replace("The floor will fail under two stations.", "Some minor points could be looked at later on."),
-    FIXED.split("BOTTOM")[0],
-])
-def test_a_quote_fix_cannot_drop_or_rewrite_the_objection(go, second):
-    res, _ = go(spec(), **cited(voices=fixing(BAD_QUOTE, second)))
-    assert not res["success"] and res["code"] == "quote_fix_changed_answer"
-    assert res["seat_reports"][1]["original"] == BAD_QUOTE
-
-
-@pytest.mark.parametrize("bad", ["Doubles output [S9].", "See https://invented.example.test/x [S1].", "No source at all."])
-def test_an_invented_source_still_stops_at_once(go, bad):
-    res, calls = go(spec(), **cited(voices={"model-b": bad}))
+def test_a_bad_quote_in_a_page_or_verdict_still_stops_the_run(go):
+    res, _ = go(spec(), pages=page(**CITED), retrieval=True,
+                judged=verdict(**CITED, synthesis='It "doubles output" [S1].'))
     assert res["code"] == "citation_mismatch"
-    assert not any("PROBLEMS" in c["prompt"] for c in calls)
 
 
-def test_dry_run_mentions_quote_fixes_and_parallel_calls(tmp_path, capsys):
+def test_replay_keeps_the_original_and_calls_no_voice(tmp_path, monkeypatch, capsys):
+    first, _ = one(tmp_path, monkeypatch, capsys, spec(), **cited(voices={"model-b": BAD_QUOTE}))
+    saved = tmp_path / "saved.json"
+    saved.write_text(json.dumps(first), encoding="utf-8")
+    again, calls = one(tmp_path, monkeypatch, capsys, spec(), **cited(argv=("--answers", str(saved))))
+    assert kinds(calls) == ["merge", "judge"]
+    assert again["seat_reports"] == first["seat_reports"]
+
+
+@pytest.mark.parametrize(("asked", "got", "same"), [
+    ("glm-5", "glm-5.3", False), ("gpt-4", "gpt-4.1", False), ("claude-opus-4", "claude-opus-4-5", False),
+    ("qwen3", "qwen3.5", False), ("o1", "o10", False), ("gpt-4", "gpt-45", False),
+    ("llama3:70b", "llama3:8b", False), ("glm-5.3", "glm-5.3-flash", False),
+    ("anthropic/claude-sonnet-4.5", "claude-sonnet-4-5-20250929", True), ("gpt-4", "gpt-4-0613", True),
+    ("m-1", "vendor/m-1-2026-11-01", True), ("m-1:free", "m-1", True), ("llama3:70b", "llama3:70b", True),
+    ("mimo-latest", "mimo", True),
+])
+def test_which_names_count_as_the_same_model(asked, got, same):
+    assert (panel._swapped({"model": asked}, LLMResult(model=got)) == "") is same
+
+
+def test_an_interrupt_starts_no_more_calls():
+    import parallel
+
+    started = []
+
+    def job(n):
+        started.append(n)
+        time.sleep(0.5)
+
+    timer = threading.Timer(0.05, lambda: signal.raise_signal(signal.SIGINT))
+    timer.start()
+    with pytest.raises(KeyboardInterrupt):
+        parallel.run_jobs([lambda n=n: job(n) for n in range(6)], 1)
+    time.sleep(0.7)
+    assert started == [0]
+
+
+def test_dry_run_states_how_many_calls_run_at_once(tmp_path, capsys):
     out = dry(tmp_path, capsys, spec(), "--max-parallel", "3")
-    assert "up to 2 more calls" in out and "3 at once" in out
+    assert "3 at once" in out and "more calls" not in out

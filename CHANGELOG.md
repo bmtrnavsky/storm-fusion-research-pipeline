@@ -39,8 +39,10 @@ result fields from 0.6 still work.
   list `backups`, the same model through other providers. If none works, the run stops.
 - Calls run side by side: all answers, then all merges, then the judge. `max_parallel` and
   `--max-parallel` set the limit (default 6).
-- An answer that fails only on quote marks or marker format goes back to the same model once. The
-  check is not looser, and the run stops if the fix changes the objection.
+- Changed: a quote in a seat answer that is not in its source used to stop the run. Code now takes
+  the quote marks off, tags it `(unverified)` when it was pinned on a source, and changes no other
+  word. Invented sources, URLs and missing citations still stop the run, and so does a bad quote
+  in a POV page or the verdict.
 - Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.

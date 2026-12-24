@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 DEFAULT_PARALLEL = 6
 MAX_PARALLEL = 16
@@ -43,9 +43,16 @@ def run_jobs(jobs: list, workers: int) -> None:
             errors[index] = exc
             stop.set()
 
-    with ThreadPoolExecutor(min(workers, len(jobs))) as pool:
-        for index, job in enumerate(jobs):
-            pool.submit(contextvars.copy_context().run, work, index, job)
+    pool = ThreadPoolExecutor(min(workers, len(jobs)))
+    try:
+        waiting = {pool.submit(contextvars.copy_context().run, work, i, job) for i, job in enumerate(jobs)}
+        while waiting:  # short waits, because Windows cannot interrupt a long one
+            waiting = wait(waiting, timeout=0.1).not_done
+    except BaseException:  # Ctrl-C: start nothing else
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown()
     for error in errors:
         if error is not None:
             raise error

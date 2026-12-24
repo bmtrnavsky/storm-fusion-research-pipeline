@@ -576,9 +576,13 @@ def _quote_problems(text: str, sources) -> list[str]:
     fabricated [S#] or an unknown URL either; those are checked independently in
     ``verify_citations``.
     """
-    problems: list[str] = []
+    return [problem for _, _, problem in _failed_quotes(text, sources)]
+
+
+def _failed_quotes(text: str, sources):
+    """(match, cited a source, problem) for each quote that does not check out."""
     if not sources:
-        return problems  # ungrounded citations are already reported
+        return  # ungrounded citations are already reported
     for match in QUOTE_RE.finditer(text or ""):
         span = _quote_span(match)
         quote = _normalize_quote(span)
@@ -597,12 +601,39 @@ def _quote_problems(text: str, sources) -> list[str]:
                 cited = sorted(r for r in extract_citations(prior) if 1 <= r <= len(sources))
         label = f'"{quote}"'
         if not cited:
-            problems.append(f"quote has no citation marker, cannot be checked against a source: {label}")
+            yield match, False, f"quote has no citation marker, cannot be checked against a source: {label}"
             continue
         if not _quote_grounded(quote, [sources[r - 1] for r in cited]):
             markers = ", ".join(f"[S{r}]" for r in cited)
-            problems.append(f"quote not found in cited source {markers}: {label}")
-    return problems
+            yield match, True, f"quote not found in cited source {markers}: {label}"
+
+
+# "[S1, abstract only]": a readable marker with a note inside. No digits allowed in the note,
+# so a garbled or invented source number is never tidied away.
+_NOTE_IN_MARKER_RE = re.compile(r"\[(S\d{1,3}(?:\s*,\s*S\d{1,3})*)\s*[,;:]\s*([A-Za-z][A-Za-z ,'-]*)\]")
+
+
+def flag_failed_quotes(text: str, sources) -> tuple[str, list[str]]:
+    """Take the quote marks off quotes that do not check out. Returns (text, those quotes).
+
+    No word is changed. A phrase pinned on a source that does not contain it is tagged
+    "(unverified)". A phrase with no source is the writer's own, so it only loses its marks.
+    """
+    text = _NOTE_IN_MARKER_RE.sub(r"[\1] (\2)", text)
+    failed: list[str] = []
+    for _ in range(200):  # one at a time: removing a pair can change how later marks pair up
+        found = next(_failed_quotes(text, sources), None)
+        if found is None:
+            break
+        match, pinned, _problem = found
+        # The check reads a marker right after the quote. A reader also credits one later in the
+        # same sentence, so that counts as pinned too.
+        rest = re.split(r"[.!?](?:\s|$)|\n", text[match.end() :], maxsplit=1)[0]
+        pinned = pinned or bool(extract_citations(rest))
+        span = _quote_span(match)
+        failed.append(" ".join(span.split()))
+        text = text[: match.start()] + span + (" (unverified)" if pinned else "") + text[match.end() :]
+    return text, failed
 
 
 def verify_citations(text: str, sources, require_citation: bool = True) -> list[str]:

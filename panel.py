@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    from .citations import SELF_EXAMPLE_MARKER, CitationError, flag_failed_quotes, format_sources, require_clean, verify_citations
     from . import pov_pages as pov
     from .parallel import CallTimeout, bounded, check_parallel, run_jobs
     from .retrieval import RetrievalError, compose_query, make_retriever
 else:  # imported as a top-level module (pytest, run_panel.py, ad-hoc scripts)
-    from citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    from citations import SELF_EXAMPLE_MARKER, CitationError, flag_failed_quotes, format_sources, require_clean, verify_citations
     import pov_pages as pov
     from parallel import CallTimeout, bounded, check_parallel, run_jobs
     from retrieval import RetrievalError, compose_query, make_retriever
@@ -106,23 +106,28 @@ def _parsed(result: Any) -> dict | None:
     return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
 
 
+# Routing choices, not different models. A size tag such as ":70b" is a different model.
+_ROUTING_TAGS = {"free", "nitro", "floor", "online", "extended", "exacto", "beta"}
+
+
 def _model_name(value: Any) -> str:
-    """The bare model name: no vendor prefix, no ":variant", no "-latest"."""
-    name = str(value or "").rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
-    return name.removesuffix("-latest")
+    """The bare model name. "4.5" and "4-5" are the same version written two ways."""
+    name, _, tag = str(value or "").strip().lower().rsplit("/", 1)[-1].partition(":")
+    name = name.replace(".", "-").removesuffix("-latest")
+    return f"{name}:{tag}" if tag and tag not in _ROUTING_TAGS else name
 
 
 def _swapped(slot: dict, result: Any) -> str:
     """Why this is not the model that was asked for, or "".
 
-    Hermes can fall back to another model on an error. A date or version stamp after the
-    same name is the same model; "-flash" or "-mini" is not. An outside engine picks its own
-    models, so it is exempt.
+    Hermes can fall back to another model on an error. Only a date stamp after the same name
+    is the same model: "glm-5.3" is not "glm-5". An outside engine picks its own models, so it
+    is exempt.
     """
     asked, got = _model_name(slot.get("model")), _model_name(getattr(result, "model", None))
     if not asked or not got or pov.is_engine(slot):
         return ""
-    if re.fullmatch(re.escape(asked) + r"(?:[-@.]?v?\d[\d.-]*)?", got):
+    if re.fullmatch(re.escape(asked) + r"(?:-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{4}))?", got):
         return ""
     return f"{slot['model']} was asked for, but {result.model} answered"
 
@@ -279,21 +284,18 @@ def validate_judge_panel(parsed, text: str = "") -> dict:
     return parsed
 
 
-def check_answer(report: dict, sources: list, seat: str, prompt: str, fix: Any) -> None:
-    """The existing citation check, with one chance to fix quote marks. Shared by both paths.
+def check_answer(report: dict, sources: list, seat: str) -> None:
+    """The existing citation check on one answer. Shared by both paths.
 
-    ``fix(request)`` asks the same model again. The report keeps the original answer, and is
-    marked rejected when the check fails.
+    Code first takes the marks off quotes that do not check out, without changing a word, and
+    keeps the original. An invented source, URL or missing citation still stops the run.
     """
+    text, failed = flag_failed_quotes(report["findings"], sources)
+    if text != report["findings"]:
+        report.update(original=report["findings"], findings=text, failed_quotes=failed)
     try:
-        problems = verify_citations(report["findings"], sources)
-        if pov.can_fix_quotes(problems):
-            before = report["original"] = report["findings"]
-            fixed = fix(pov.quote_fix_prompt(prompt, before, problems))
-            pov.check_quote_fix(before, fixed, seat)
-            report["findings"] = fixed
-        require_clean(report["findings"], sources, seat=seat)
-    except (CitationError, PanelError, pov.PageError) as exc:
+        require_clean(text, sources, seat=seat)
+    except CitationError as exc:
         report["rejected"] = str(exc)  # kept, but never usable
         raise
 
@@ -784,16 +786,9 @@ def make_panel_handler(ctx: Any):
                 "voice": voice["voice"],
                 "engine": voice["engine"],
             }
-            used = spent[index] = {"seat": seat["name"], "model": label, "tokens": result.usage.total_tokens}
-            if not retrieval_on:
-                return
-
-            def fix(request: str) -> str:
-                fixed = seat_call(seat, voice["slot"], request)
-                used["tokens"] = (used["tokens"] or 0) + (fixed.usage.total_tokens or 0)
-                return fixed.text
-
-            check_answer(report, all_sources, seat["name"], prompt, fix)
+            spent[index] = {"seat": seat["name"], "model": label, "tokens": result.usage.total_tokens}
+            if retrieval_on:
+                check_answer(report, all_sources, seat["name"])
 
         def merge_page(number: int) -> None:
             seat = seats[number - 1]
@@ -836,7 +831,7 @@ def make_panel_handler(ctx: Any):
             )
             merges = [u for u in synthesis_usage if u["step"] == "merge"]
             merge_note = merge_note if merges else ""
-            run_note = " ".join(filter(None, [merge_note, *dict.fromkeys(rerouted), pov.fixes_note(reports)]))
+            run_note = " ".join(filter(None, [merge_note, *dict.fromkeys(rerouted), pov.quotes_note(reports)]))
             report = pov.render_report(
                 topic, panel, pages if pages_on else None, kind, run_note, grounded, reports
             )
