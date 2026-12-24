@@ -451,6 +451,8 @@ def _phrase_in(fragment: str, haystack: str) -> bool:
     counted as grounded. Boundary guards go on the edges that are word characters; a
     fragment ending in a period needs none, because punctuation is not a word.
     """
+    if fragment not in haystack:  # the same answer as the search below, and much faster on a long page
+        return False
     pattern = re.escape(fragment)
     if fragment[:1].isalnum() or fragment[:1] == "_":
         pattern = rf"(?<!\w){pattern}"
