@@ -67,6 +67,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 if __package__:
     from .citations import CitationError, require_clean, verify_citations
@@ -104,6 +105,17 @@ JSON_HINT = (
 
 KEY_ENV_PREFIX = "STORM_"
 USER_AGENT = "storm-panel/0.5"
+COMMANDCODE_SESSION_HEADER = "CommandCode-Session-Id"
+# One stable id per run: CommandCode's Provider API requires the header on every request.
+_PANEL_SESSION_ID = f"moa-{uuid.uuid4().hex}"
+
+
+def _commandcode_session_headers(base_url):
+    """Send a session id to CommandCode's own hosts; nowhere else (the destination decides)."""
+    host = (urllib.parse.urlsplit(base_url).hostname or "").strip().lower()
+    if host == "commandcode.ai" or host.endswith(".commandcode.ai"):
+        return {COMMANDCODE_SESSION_HEADER: _PANEL_SESSION_ID}
+    return {}
 
 
 def resolve_key_env(name):
@@ -341,7 +353,8 @@ def complete(messages, slot, defaults, temperature, max_tokens, timeout, args, b
     req = urllib.request.Request(
         f"{base_url}/chat/completions",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT,
+                 **_commandcode_session_headers(base_url)},
         method="POST",
     )
     if key:  # local servers often need no key, so the header is optional
