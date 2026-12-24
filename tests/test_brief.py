@@ -413,6 +413,10 @@ def test_one_model_reports_conflicts_not_consensus(go):
     assert "never write consensus" in calls[-1]["prompt"]
 
 
+def test_three_points_of_view_read_as_a_list():
+    assert brief._joined(["a", "b", "c"]) == "a, b and c" and brief._joined(["a"]) == "a" and brief._joined([]) == ""
+
+
 @pytest.mark.parametrize("word", ["consensus", "Unanimous"])
 def test_one_model_calling_itself_consensus_stops_the_run(go, word):
     over = {"povs": [{"pov": "P1", "view": f"{word} is strong."}]}

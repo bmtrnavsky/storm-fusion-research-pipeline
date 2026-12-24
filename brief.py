@@ -699,6 +699,10 @@ def _who(row: dict) -> str:
     return f"{str(row['model']).rsplit('/', 1)[-1]} ({row['id']})"
 
 
+def _joined(names: list[str]) -> str:
+    return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
+
+
 def count_line(rows: list[dict]) -> str:
     counts = {p: sum(r["position"] == p for r in rows) for p in POSITIONS}
     return (f"{len(rows)} answers: {counts['agrees']} agree, {counts['agrees_with_conditions']} agree with "
@@ -735,7 +739,7 @@ def _dissent_section(panel: dict) -> list[str]:
         out += [ENGINE_NOTE[0].upper() + ENGINE_NOTE[1:] if rows[0]["engine"] else ONE_MODEL_NOTE, ""]
     if panel["conflicts"]:
         out += ["**Where the points of view conflict**", ""]
-        out += [f"- {' and '.join(seat[p] for p in c['povs']) or 'General'}: {c['issue']}"
+        out += [f"- {_joined([seat[p] for p in c['povs']]) or 'General'}: {c['issue']}"
                 for c in panel["conflicts"]] + [""]
     elif panel["one_model"] and len(panel["povs"]) > 1:
         out += ["The judge found no conflict between the points of view.", ""]
