@@ -34,6 +34,7 @@ LEGACY_NOTE = (
     "The judge did not say where each POV stands, so disagreement between POVs was not checked."
 )
 JUDGE_MERGES_NOTE = "No merge model was set, so the judge model did the merging."
+MAX_REFS = 4  # reference models per moa block, on both paths
 QUESTION_TYPES = {"decision": ("pros", "cons"), "research": ("findings", "weak_spots")}
 HEADINGS = {"pros": "Pros", "cons": "Cons", "findings": "Findings", "weak_spots": "Weak spots"}
 # OpenRouter's Fusion slugs: openrouter/fusion, openrouter/fusion-flash, plus ":variant".
@@ -60,7 +61,7 @@ def read_settings(source: dict) -> tuple[bool, str]:
     if not isinstance(pages_on, bool):
         raise PageError(f"pov_pages must be true or false, not {pages_on!r}", "bad_arguments")
     kind = source.get("question_type") or "decision"
-    if kind not in QUESTION_TYPES:
+    if not isinstance(kind, str) or kind not in QUESTION_TYPES:
         raise PageError(
             f"question_type must be one of {sorted(QUESTION_TYPES)}, not {kind!r}", "bad_arguments"
         )
@@ -90,6 +91,10 @@ def expand_voices(lineup: list[dict]) -> list[dict]:
     voice. An outside engine is one voice, because its inner answers never reach us.
     """
     voices = []
+    for slot in lineup:
+        refs = (slot.get("moa") or {}).get("reference_models") or []
+        if len(refs) > MAX_REFS:
+            raise PageError(f"Too many MoA reference models: {len(refs)} > cap of {MAX_REFS}.", "bad_arguments")
     if sum(len((s.get("moa") or {}).get("reference_models") or [s]) for s in lineup) > 26:
         raise PageError("a POV can have at most 26 voices", "bad_arguments")
     for index, slot in enumerate(lineup):
@@ -127,29 +132,17 @@ _LEAD = r"^[ \t>*_#\-]*(?:\d+[.)][ \t]*)?[ \t*_]*"
 _TAIL = r"\b[ \t*_]*(?:\([^)\n]{0,40}\))?[ \t*_]*(?:[:\uff1a]|[-\u2013\u2014](?=\s)|$)[ \t*_]*"
 _OBJECTIONS_RE = re.compile(_LEAD + r"OBJECTIONS?" + _TAIL, re.I | re.M)
 _BOTTOM_RE = re.compile(_LEAD + r"BOTTOM LINE" + _TAIL, re.I | re.M)
-# "None", "No objections to raise", then nothing, a findings list, or a plain comment.
+# A bare "none", alone or followed by a "Key findings:" or "Sources:" heading. Any other text
+# after it counts as an objection: a spare dissent is cheap, a lost one is not.
 _NONE_RE = re.compile(
-    r"^\W*(?:none(?: identified| noted| to raise| at this time| from me)?"
-    r"|no objections?(?: identified| noted| to raise| at this time| from me)?"
-    r"|nothing|n/?a)\s*(?P<rest>$|[.,;:!\u2013\u2014-].*|\W*key findings.*)",
-    re.I | re.S,
-)
-_QUALIFIER_RE = re.compile(
-    r"\b(?:but|except|however|unless|only|if|although|though|refuse|until|must|not|cannot|never|"
-    r"provided|long as|actually|still|would|risk|fail\w*|collaps\w*)\b|n't\b|n\u2019t\b",
+    r"^\W*(?:none|no objections?|nothing|n/?a)(?: identified| noted| to raise| at this time| from me)?"
+    r"[ \t.*_!]*(?:$|\n[\s#*_]*(?:key findings|sources)[ \t*_]*:?[ \t*_]*(?:\n|$))",
     re.I,
 )
 
 
 def _means_none(raw: str) -> bool:
-    """True only for a plain "none". Anything qualified counts as an objection."""
-    match = _NONE_RE.match(raw.strip())
-    if not match:
-        return False
-    rest = match.group("rest").strip(" .,;:!*_-\u2013\u2014\n\t")
-    if not rest or re.match(r"[#*\s]*(?:key )?(?:findings|sources)\b", rest, re.I):
-        return True
-    return "\n" not in rest and not _QUALIFIER_RE.search(rest)
+    return bool(_NONE_RE.match(raw.strip()))
 
 
 def _line(value) -> str:
@@ -214,7 +207,7 @@ def restore_names(value, table: dict[str, str]):
     """Undo ``_hide_names`` anywhere inside a merge or judge reply."""
     if isinstance(value, str):
         for token, original in table.items():
-            value = value.replace(token, original)
+            value = re.sub(re.escape(token), lambda _m, o=original: o, value, flags=re.I)
         return value
     if isinstance(value, list):
         return [restore_names(v, table) for v in value]
@@ -344,7 +337,7 @@ def merge_prompt(topic: str, seat: dict, reports: list[dict], kind: str, sources
         "do instead, and why, keeping its specific numbers, mechanisms and conditions. Every "
         "disagreed voice needs at least one entry. Do not soften it, do not rebut it, and do "
         "not say who was right.\n"
-        "Refer to voices only by their labels."
+        "Refer to voices only by their labels. Copy any [model N] placeholder exactly."
     )
 
 
@@ -585,6 +578,21 @@ def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sou
     }
 
 
+def _items(value) -> list[str]:
+    """The judge's free-form lists as lines of text, whatever type the model sent."""
+    lines = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            sides = [f"{label}: {', '.join(map(str, item[key]))}" for key, label in
+                     (("seats_for", "for"), ("seats_against", "against")) if isinstance(item.get(key), list)]
+            weight = [f"weight: {item['weight']}"] if item.get("weight") else []
+            item = f"{item.get('claim') or json.dumps(item, ensure_ascii=False)}" + (
+                f" ({'; '.join(sides + weight)})" if sides or weight else "")
+        if item not in (None, ""):
+            lines.append(_line(item))
+    return lines
+
+
 def is_legacy_verdict(parsed, pages: list[dict]) -> bool:
     """An old-style judge reply, acceptable only when no POV had anything to merge."""
     return (
@@ -631,9 +639,7 @@ def build_verdict(parsed, pages: list[dict], kind: str, sources=None, table: dic
     _check_citations(
         [recommendation, *checked, _line(parsed.get("synthesis")), *(p["reason"] for p in positions.values()),
          *(d[k] for d in added for k in ("instead", "why")),
-         *map(_line, parsed.get("unresolved") or []),
-         *(_line(c.get(k)) for c in parsed.get("contradictions") or [] if isinstance(c, dict)
-           for k in ("claim", "weight"))],
+         *_items(parsed.get("unresolved")), *_items(parsed.get("contradictions"))],
         sources, where, require=False,
     )
     seat_of = {p["pov"]: p["seat"] for p in pages}
@@ -747,7 +753,7 @@ def _quoted_answers(pages: list[dict], reports: list[dict]) -> list[str]:
 
 def _no_markup(text: str) -> str:
     """Model text cannot open a comment, a tag or a code fence that hides what follows."""
-    text = re.sub(r"<(?=[!/?a-zA-Z])", "&lt;", text)
+    text = re.sub(r"<(?=[!/?]|[a-zA-Z][^<\n]*>)", "&lt;", text)
     return text.replace("```", "\'\'\'").replace("~~~", "---")
 
 
@@ -760,6 +766,8 @@ def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, 
                 panel["synthesis"], ""]
         if pages:
             out += ["## Dissent", "", *_dissent_md({}, pages)]
+            out += [f"- {p['seat']} ({p['pov']}) in its own words: {_own(p['own_words'])}"
+                    for p in pages if _own(p["own_words"])] + [""]
     else:
         out += ["## Recommendation", "", panel["recommendation"], "", *_claims_md(panel, kind, "##")]
         out += ["## Dissent", "", *_dissent_md(panel, pages)]
@@ -780,8 +788,10 @@ def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, 
                     out.append(f"  - In its own words: {_own(v)}")
             out += ["", "Dissent: " + (", ".join(d["id"] for d in p["dissent"]) or "none listed"), ""]
         out += ["## Judge's synthesis", "", _line(panel.get("synthesis")), ""]
-    if panel.get("unresolved"):
-        out += ["## Unresolved", "", *(f"- {_line(u)}" for u in panel["unresolved"]), ""]
+    for key, heading in (("contradictions", "Contradictions"), ("unresolved", "Unresolved")):
+        lines = _items(panel.get(key))
+        if lines:
+            out += [f"## {heading}", "", *(f"- {line}" for line in lines), ""]
     if merge_note:
         out += ["## About this run", "", merge_note, ""]
     if sources:

@@ -654,7 +654,11 @@ def test_single_voice_without_the_line_is_quoted_in_full(go):
 
 @pytest.mark.parametrize(("line", "objects"), [
     ("None.", False), ("None identified.", False), ("No objections to raise.", False),
-    ("None \u2014 the plan is sound.", False), ("None.\n\nKey findings:\n1. Door width", False),
+    ("None.\n\nKey findings:\n1. Door width", False),
+    # Anything else after "none" counts: a spare dissent is cheap, a lost one is not.
+    ("None \u2014 the plan is sound.", True), ("None. The permit has expired.", True),
+    ("None, the permit has expired.", True), ("No objections to raise. Stop; the permit expired.", True),
+    ("none.\n\nKey findings aside, I refuse to sign off.", True), ("None.\nSources of danger: the rack.", True),
     ("None, but I refuse to sign for line 4.", True), ("None if the floor is rated.", True),
     ("None.\nActually the floor will collapse.", True), ("No fire exit.", True),
     ("Nothing holds the rack up.", True),
@@ -718,3 +722,87 @@ def test_unresolved_items_are_citation_checked(go):
 def test_engine_must_be_a_boolean(go):
     res, calls = go(spec(lineup=[{"model": "x", "engine": "true"}]))
     assert res["code"] == "bad_arguments" and not calls
+
+
+# --- second review pass -----------------------------------------------------------------
+
+
+def test_legacy_run_still_shows_the_voices_own_line(go, valid_panel):
+    res, _ = go(spec(("model-a",)), judged=valid_panel,
+                voices={"model-a": "BOTTOM LINE: Yes.\nOBJECTIONS: none\n\nKey findings:\n1. Permit expired"})
+    assert res["success"] and "Permit expired" in res["report"]
+
+
+def test_an_answer_that_fails_the_citation_check_is_kept_and_marked(go):
+    res, _ = go(spec(), voices={"model-b": "Triples [S9]."}, retrieval=True)
+    assert res["code"] == "citation_mismatch"
+    assert [r["findings"] for r in res["seat_reports"]] == ["Answer from the seat [S1].", "Triples [S9]."]
+    assert "rejected" not in res["seat_reports"][0] and "S9" in res["seat_reports"][1]["rejected"]
+
+
+@pytest.mark.parametrize("agg", ["Triples [S9].", None])
+def test_inner_answers_survive_a_failed_slot_merge(tmp_path, monkeypatch, capsys, agg):
+    voices = {"ref-1": "ONE [S1]", "ref-2": "TWO [S1]", "agg": agg}
+    if agg is None:  # the aggregator call itself fails
+        real = run_panel.complete
+
+        def flaky(messages, slot, *a, **k):
+            if slot["model"] == "agg":
+                raise RuntimeError("agg is down")
+            return real(messages, slot, *a, **k)
+
+        monkeypatch.setattr(run_panel, "complete", flaky)
+    res, _ = one(tmp_path, monkeypatch, capsys, spec(lineup=[MOA], pov_pages=False), voices=voices, retrieval=True)
+    assert not res["success"]
+    assert [a["findings"] for a in res["seat_reports"][0]["inner_answers"]] == ["ONE [S1]", "TWO [S1]"]
+
+
+@pytest.mark.parametrize("value", [5, "none", {"a": 1}, None])
+def test_odd_unresolved_values_do_not_crash(go, valid_panel, value):
+    for sp, judged in ((spec(pov_pages=False), dict(valid_panel, unresolved=value)),
+                       (spec(), verdict(unresolved=value, contradictions=value))):
+        res, _ = go(sp, judged=judged)
+        assert res["success"], res
+        assert "\n- n\n" not in res["report"]
+
+
+@pytest.mark.parametrize("kind", [["research"], {"a": 1}])
+def test_question_type_must_be_text(go, kind):
+    res, calls = go(spec(question_type=kind))
+    assert res["code"] == "bad_arguments" and not calls
+
+
+def test_reference_model_cap_holds_on_both_paths(go):
+    big = {"moa": {"reference_models": [{"model": f"r{i}"} for i in range(5)], "aggregator": {"model": "g"}}}
+    res, calls = go(spec(lineup=[big]))
+    assert not res["success"] and not calls and "cap of 4" in res["error"]
+
+
+def test_hermes_refuses_a_moa_block_with_pages_off(tmp_path, monkeypatch, capsys):
+    """It used to call the active model and ask none of the listed ones."""
+    res, calls = run("hermes", tmp_path, monkeypatch, capsys, spec(lineup=[MOA], pov_pages=False))
+    assert res["code"] == "bad_arguments" and not calls
+
+
+def test_repeated_key_is_seen_behind_leading_prose():
+    text = "Page for {seat}:\n" + json.dumps(page())[:-1] + ', "dissent": []}'
+    assert panel._parsed(LLMResult(text=text, parsed=page())) is None
+
+
+def test_placeholder_case_is_forgiven():
+    import pov_pages
+
+    assert pov_pages.restore_names("The [Model 1] rack", {"[model 1]": "R1"}) == "The R1 rack"
+
+
+def test_a_less_than_sign_is_left_alone(go):
+    res, _ = go(spec(), judged=verdict(recommendation="Hold until latency <p95 target."))
+    assert "latency <p95 target" in res["report"]
+
+
+def test_contradictions_are_shown(go, valid_panel):
+    clash = [{"claim": "Payback in one season", "seats_for": ["a"], "seats_against": ["b"], "weight": "high"}]
+    for sp, judged in ((spec(pov_pages=False), dict(valid_panel, contradictions=clash)),
+                       (spec(), verdict(contradictions=clash))):
+        res, _ = go(sp, judged=judged)
+        assert "Payback in one season" in res["report"] and "high" in res["report"]

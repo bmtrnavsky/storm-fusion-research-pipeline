@@ -82,7 +82,7 @@ import uuid
 
 if __package__:
     from . import pov_pages as pov
-    from .citations import require_clean
+    from .citations import CitationError, require_clean
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -97,7 +97,7 @@ if __package__:
     from .retrieval import RetrievalError, Source, compose_query, make_retriever
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import pov_pages as pov
-    from citations import require_clean
+    from citations import CitationError, require_clean
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -149,7 +149,7 @@ def resolve_key_env(name):
 
 MAX_SEATS = 12
 MAX_SLOTS = 4
-MAX_REFS = 4
+MAX_REFS = pov.MAX_REFS
 
 
 def is_loopback_host(host):
@@ -772,8 +772,6 @@ def main(argv=None):
         text, model, tokens, _ = answer
         if not text.strip():
             raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
-        if grounded is not None:
-            require_clean(text, all_sources, seat=seat["name"])
         reports.append({
             "seat": seat["name"],
             "model": model,
@@ -783,6 +781,12 @@ def main(argv=None):
             **extra,
         })
         usage.append({"seat": seat["name"], "model": model, "tokens": tokens})
+        if grounded is not None:
+            try:
+                require_clean(text, all_sources, seat=seat["name"])
+            except CitationError as exc:
+                reports[-1]["rejected"] = str(exc)  # kept, but never usable
+                raise
         return reports[-1]
 
     try:
@@ -793,13 +797,20 @@ def main(argv=None):
                 for index, slot in enumerate(lineup):
                     members = [v for v in voices if v["slot_index"] == index]
                     inner = []
-                    answer = run_slot(
-                        messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout,
-                        args, bindings, inner,
-                        ask=lambda i, _slot, m=members: ask(pov_id, m[i], messages),
-                    )
-                    for member, text in zip(members, inner):
-                        text["voice"] = member["voice"]
+                    try:
+                        answer = run_slot(
+                            messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout,
+                            args, bindings, inner,
+                            ask=lambda i, _slot, m=members: ask(pov_id, m[i], messages),
+                        )
+                    except Exception as exc:
+                        if inner:  # the slot merge failed, but these answers are paid for
+                            reports.append({"seat": seat["name"], "model": None, "findings": "", "pov": pov_id,
+                                            "voice": None, "inner_answers": inner, "rejected": str(exc)})
+                        raise
+                    finally:
+                        for member, text in zip(members, inner):
+                            text["voice"] = member["voice"]
                     record(pov_id, seat, answer, voice=None if inner else members[0]["voice"],
                            engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
                 continue
@@ -826,6 +837,9 @@ def main(argv=None):
         panel = finish_panel(
             *synthesize(judge, prompt, "judge"), pages if pages_on else None, kind, grounded, hidden
         )
+        merges = [u for u in synthesis_usage if u["step"] == "merge"]
+        merge_note = merge_note if merges else ""
+        report = pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports)
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(
@@ -845,12 +859,9 @@ def main(argv=None):
         )
         return 1
 
-    merges = [u for u in synthesis_usage if u["step"] == "merge"]
-    merge_note = merge_note if merges else ""
     result = {
         "success": True,
-        "report": pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded,
-                                    reports),
+        "report": report,
         "topic": topic,
         "panel": panel,
         **({"pov_pages": pages,

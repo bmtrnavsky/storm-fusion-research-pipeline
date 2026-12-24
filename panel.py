@@ -93,7 +93,7 @@ def _parsed(result: Any) -> dict | None:
     """The structured reply as a plain dict, or None when it was prose or repeated a key."""
     parsed = getattr(result, "parsed", None)
     text = getattr(result, "text", None)
-    if parsed and isinstance(text, str) and _json_object(text)[1]:
+    if parsed and isinstance(text, str) and _repeats_a_key(text):
         return None
     return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
 
@@ -142,6 +142,21 @@ def _unique(pairs: list[tuple]) -> dict:
 def parse_panel_json(text: str) -> dict | None:
     """Parse a JSON object out of model text. None for prose or a repeated key."""
     return _json_object(text)[0]
+
+
+def _repeats_a_key(text: str) -> bool:
+    """True when the first JSON object in the text repeats a key, prose before it or not."""
+    decoder = json.JSONDecoder(object_pairs_hook=_unique)
+    start = text.find("{")
+    while start != -1:
+        try:
+            decoder.raw_decode(text, start)
+            return False
+        except _RepeatedKey:
+            return True
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+    return False
 
 
 def _json_object(text: str) -> tuple[dict | None, bool]:
@@ -471,6 +486,11 @@ def make_panel_handler(ctx: Any):
             max_tokens, judge_max_tokens = resolve_budgets(max_tokens, judge_max_tokens)
             pages_on, kind = pov.read_settings(args)
             all_voices = pov.expand_voices(lineup)
+            if not pages_on and any(slot.get("moa") for slot in lineup):
+                raise PanelError(
+                    "a moa block needs POV pages on in this tool; list the models as separate slots",
+                    code="bad_arguments",
+                )
         except (PanelError, pov.PageError) as exc:
             return json.dumps({"success": False, "error": str(exc), "code": exc.code})
 
@@ -603,8 +623,6 @@ def make_panel_handler(ctx: Any):
                             f"seat '{seat['name']}' returned an empty report",
                             code="empty_seat_report",
                         )
-                    if retrieval_on:
-                        require_clean(result.text, seat_sources, seat=seat["name"])
                     label = f"{result.provider}/{result.model}"
                     mine.append(
                         {
@@ -618,6 +636,12 @@ def make_panel_handler(ctx: Any):
                         }
                     )
                     reports.append(mine[-1])
+                    if retrieval_on:
+                        try:
+                            require_clean(result.text, seat_sources, seat=seat["name"])
+                        except CitationError as exc:
+                            mine[-1]["rejected"] = str(exc)  # kept, but never usable
+                            raise
                     usage.append(
                         {
                             "seat": seat["name"],
@@ -652,6 +676,11 @@ def make_panel_handler(ctx: Any):
                 _parsed(judged), getattr(judged, "text", ""), pages if pages_on else None, kind,
                 grounded, hidden,
             )
+            merges = [u for u in synthesis_usage if u["step"] == "merge"]
+            merge_note = merge_note if merges else ""
+            report = pov.render_report(
+                topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports
+            )
         except (PanelError, CitationError, RetrievalError, pov.PageError) as exc:
             code = getattr(exc, "code", "panel_error")
             logger.warning("storm_run_panel failed (%s): %s", code, exc)
@@ -679,15 +708,10 @@ def make_panel_handler(ctx: Any):
                 ensure_ascii=False,
             )
 
-        merges = [u for u in synthesis_usage if u["step"] == "merge"]
-        merge_note = merge_note if merges else ""
-
         return json.dumps(
             {
                 "success": True,
-                "report": pov.render_report(
-                    topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports
-                ),
+                "report": report,
                 "topic": topic,
                 "panel": panel,
                 **(

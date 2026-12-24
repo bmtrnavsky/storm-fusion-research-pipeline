@@ -29,7 +29,8 @@ result fields from 0.6 still work.
 - `--dry-run` counts merge calls and prints one total. That line changed from "Calls this run"
   to "Total calls".
 - New result fields: `pov_pages`, `merge`, `topic`, `synthesis_usage` (merge and judge tokens
-  and seconds), and `pov`, `voice`, `engine` on each seat report. Failed runs keep every answer.
+  and seconds), and `pov`, `voice`, `engine` on each seat report. Failed runs keep every complete
+  answer, and mark one that failed the citation check `rejected`.
 - Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
   after paying for the calls. Its reference models are now voices, and their answers are saved.
 - Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.

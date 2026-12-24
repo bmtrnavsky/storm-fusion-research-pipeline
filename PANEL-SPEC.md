@@ -57,7 +57,7 @@ reference models as separate slots.
 
 A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so each reference
 model is its own voice on the POV page and nothing is hidden. Its aggregator is only used with
-POV pages off.
+POV pages off. The Hermes tool refuses a `moa` block when pages are off.
 
 **Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
 
@@ -117,7 +117,8 @@ recommendation, which get IDs like `P3-POV1`). Code restores the original dissen
 | `citation_mismatch` | a page or verdict fails the marker, URL or quote check |
 | `invalid_page`, `invalid_judge_json` | the reply is not a usable page or verdict, or repeats a JSON key |
 
-A stopped run still returns every raw answer and finished page. Save the JSON from
+A stopped run still returns every complete raw answer and finished page. An answer that failed
+the citation check is marked `rejected`. An answer cut off by its token limit is not kept. Save the JSON from
 `run_panel.py` and pass it back with `--answers` to retry the merge and judge without paying again,
 once every voice has answered.
 

@@ -115,7 +115,7 @@ factual claim without a real source is marked `unverified`. Fabrication ends the
 Mode 3: show the tool's `report` field word for word before anything else. It reads
 recommendation, pros and cons, then who disagreed and why. Never summarize, reorder or trim
 the dissent, and never call a single-model POV "agreement". If the run stopped, say so, give
-the code, and do not write a recommendation from the partial answers.
+the code, and do not write a recommendation from the partial answers. Never use an answer marked `rejected`.
 
 Present the POV pages (or seat reports in modes 1 and 2) pre-curation: "the panel concluded X, does this track, what is
 missing, what is wrong." Only validated findings proceed. Claims neither sourced nor
