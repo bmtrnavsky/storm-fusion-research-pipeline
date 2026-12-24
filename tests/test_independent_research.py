@@ -387,3 +387,14 @@ def test_a_stuck_search_cannot_hold_the_run(monkeypatch):
     res = go(Host(search=lambda a: done.wait(5) and "{}"))
     done.set()
     assert res["code"] == "retrieval_failed" and "took too long" in res["error"] and res["timing"]["total"] < 3
+
+
+def test_searching_stops_at_the_run_limit(tmp_path, monkeypatch, capsys):
+    done = threading.Event()
+    host = Host(search=lambda a: done.wait(5) and "{}")
+    res = go(host, max_minutes=0.01)  # 0.6 seconds, and the judge's share is kept back
+    assert not res["success"] and res["timing"]["total"] < 2
+    monkeypatch.setattr(PerQuery, "search", lambda self, query, top_k=5: done.wait(5) and [])
+    res, _ = cli(tmp_path, monkeypatch, capsys, "--max-minutes", "0.01")
+    done.set()
+    assert not res["success"] and res["timing"]["total"] < 2

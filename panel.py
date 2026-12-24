@@ -954,7 +954,7 @@ def make_panel_handler(ctx: Any):
 
             try:
                 clock.allow(1)
-                desk.look_up(index, plan if planning else None)
+                desk.look_up(index, plan if planning else None, lambda: clock.allow(own.SEARCH_SECONDS))
             except Exception:
                 clock.doomed = True
                 raise

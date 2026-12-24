@@ -146,8 +146,8 @@ class Desk:
         self.everything: list[Source] = []
         self.owned: list[list[int]] = []
 
-    def look_up(self, index: int, ask: Any = None) -> None:
-        """One voice's searches. ``ask`` puts the planning question to its model."""
+    def look_up(self, index: int, ask: Any, seconds: Any) -> None:
+        """One voice's searches. ``ask`` puts the planning question to its model; ``seconds()`` is the time left."""
         seat, who = self.asked[index]
         mine = self.notes[index]
         fallback = compose_query(self.topic, seat["name"], seat.get("brief") or "")
@@ -158,10 +158,12 @@ class Desk:
             if not mine["queries"]:
                 mine["queries"] = [fallback]
                 mine["problems"].append("gave no searches, so code searched the topic for it")
+        allowed = seconds()
         try:
             mine["sources"], problems = bounded(
-                lambda: find(mine["queries"], self.searcher, self.reader, self.top_k), SEARCH_SECONDS)
+                lambda: find(mine["queries"], self.searcher, self.reader, self.top_k), allowed)
         except CallTimeout:
+            seconds()  # says so itself when it was the run's own limit
             raise RetrievalError(f"searching took too long for seat {seat['name']!r}" + (f" ({who})" if who else "")) from None
         except RetrievalError as exc:
             raise RetrievalError(f"{exc} for seat {seat['name']!r}" + (f" ({who})" if who else "")) from None

@@ -169,7 +169,8 @@ with `model_swapped`, unless `--accept-model ASKED=ANSWERED` says the two names 
 under another name, and an endpoint that names no model, are warnings, because many endpoints rename or
 omit it.
 
-**Time.** The whole run has one limit, `max_minutes` (default 20), checked before every search and call. A
+**Time.** The whole run has one limit, `max_minutes` (default 20), checked before every call and before each
+voice's searches, which also stop when it runs out. A
 call that is given up on cannot be cancelled, so the provider may still bill it. A quarter of it is kept back for the
 judge. An answer gets `timeout` seconds (480 in Hermes, 180 in `run_panel.py`) and the judge at least 600.
 Answers run `max_parallel` at a time (default 6, or a quarter of the answers when that is more, up to

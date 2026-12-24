@@ -883,7 +883,7 @@ def main(argv=None):
             return text
 
         clock.allow(1)
-        desk.look_up(index, plan if planning else None)
+        desk.look_up(index, plan if planning else None, lambda: clock.allow(own.SEARCH_SECONDS))
 
     def question(seat, indexes, closing):
         """The seat's question with only these voices' own pages under it."""
