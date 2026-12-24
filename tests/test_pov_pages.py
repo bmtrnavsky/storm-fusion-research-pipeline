@@ -876,3 +876,14 @@ def test_a_dated_or_prefixed_model_id_is_not_a_swap():
     swap = {"model-b": "model-b-2026-11-01", "judge-model": "vendor/judge-model"}
     res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM(swap)))(spec()))
     assert "was asked for" not in res["report"]
+
+
+def test_a_voices_own_words_appear_once_under_dissent(go):
+    """A real run repeated the same closing lines under every entry: 8,000 words nobody reads."""
+    pg = page(dissent=[{"voice": "Voice B", "instead": f"Fix {n}", "why": f"Reason {n}"} for n in "123"])
+    res, _ = go(spec(), pages=pg, voices={"model-b": OBJECTING},
+                judged=verdict(carried_dissent=["P1-B1", "P1-B2", "P1-B3"]))
+    section = res["report"].split("## Dissent")[1].split("\n## ")[0]
+    assert section.count("The floor load rating fails") == 1
+    for n in "123":
+        assert f"P1-B{n}" in section and f"Fix {n}" in section and f"Reason {n}" in section

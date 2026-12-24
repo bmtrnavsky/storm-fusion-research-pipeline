@@ -700,16 +700,21 @@ def _claims_md(block: dict, kind: str, level: str) -> list[str]:
 def _dissent_md(panel: dict, pages: list[dict]) -> list[str]:
     out = []
     voices = {(p["pov"], v["voice"]): v for p in pages for v in p["positions"]}
+    last = None
     for d in panel.get("dissent", []):
-        who = f"{d['seat']}, {d['voice']} ({d['model']})" if d["voice"] else f"{d['seat']}, the whole POV"
-        out += [f"**{d['id']}: {who}**", "", f"- Would do instead: {d['instead']}", f"- Why: {d['why']}"]
+        speaker = (d["pov"], d["voice"])
+        if speaker != last:  # a voice's own words once, above all of its objections
+            who = f"{d['voice']} ({d['model']})" if d["voice"] else "the whole POV"
+            out += [""] if last else []
+            out += [f"**{d['seat']}, {who}**", ""]
+            if d["voice"] and d["added_by"] != "code" and speaker in voices and _own(voices[speaker]):
+                out.append(f"- In its own words: {_own(voices[speaker])}")
+            last = speaker
+        out.append(f"- **{d['id']}.** Would do instead: {d['instead']} Why: {d['why']}")
         if d["added_by"] == "code":
-            merged = (d["pov"], d["voice"]) in voices
-            out.append("- Note: these are the voice's own closing lines"
-                       + (". The merge did not list this." if merged else ", from a POV with one voice."))
-        elif d["voice"] and _own(voices[(d["pov"], d["voice"])]):
-            out.append(f"- In its own words: {_own(voices[(d['pov'], d['voice'])])}")
-        out.append("")
+            out.append("  - Note: these are the voice's own closing lines"
+                       + (". The merge did not list this." if speaker in voices else ", from a POV with one voice."))
+    out.append("")
     status = []
     for p in pages:
         who = f"- {p['seat']} ({p['pov']}): "
