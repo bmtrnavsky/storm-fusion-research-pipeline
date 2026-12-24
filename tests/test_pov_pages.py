@@ -285,7 +285,8 @@ def test_inner_answers_become_voices(tmp_path, monkeypatch, capsys):
                      voices={"ref-1": "INNER ONE", "ref-2": "INNER TWO"})
     assert res["success"], res
     assert [r["findings"] for r in res["seat_reports"]] == ["INNER ONE", "INNER TWO"]
-    assert [c["model"] for c in calls] == ["ref-1", "ref-2", "agg", "judge-model"]
+    assert [c["model"] for c in calls] == ["ref-1", "ref-2", "judge-model", "judge-model"]
+    assert res["merge"]["chosen_by"] == "judge" and "aggregator" in res["merge"]["note"]
 
 
 def test_inner_answers_saved_with_pages_off(tmp_path, monkeypatch, capsys):
@@ -536,7 +537,7 @@ def test_none_is_not_an_objection_and_a_missing_line_is_flagged(go):
                 voices={"model-a": "x\nBOTTOM LINE: Add it.\nOBJECTIONS: None."})
     assert res["success"], res
     assert res["pov_pages"][0]["dissent"] == []
-    assert "Voice B" in res["report"] and "did not state its objections" in res["report"]
+    assert "Voice B" in res["report"] and "gave no OBJECTIONS line" in res["report"]
 
 
 def test_every_line_of_a_multi_line_objection_is_kept():
@@ -545,7 +546,8 @@ def test_every_line_of_a_multi_line_objection_is_kept():
     said = pov_pages.own_words(
         "## Objections\nearly heading\nBOTTOM LINE: Wait.\nOBJECTIONS:\nObjection: no permit.\nObjection: no budget."
     )
-    assert said == {"bottom_line": "Wait.", "objections": "Objection: no permit. Objection: no budget."}
+    assert said["bottom_line"] == "Wait."
+    assert said["objections"] == "Objection: no permit. Objection: no budget."
     assert pov_pages.own_words("OBJECTIONS: No fire exit.\nBOTTOM LINE: Stop.")["objections"] == "No fire exit."
 
 
@@ -586,3 +588,133 @@ def test_saved_answers_from_another_cast_are_refused(tmp_path, monkeypatch, caps
     saved.write_text(json.dumps(first), encoding="utf-8")
     res, calls = one(tmp_path, monkeypatch, capsys, spec(("model-a", "other")), argv=("--answers", str(saved)))
     assert not res["success"] and res["code"] == "bad_answers_file" and not calls
+
+
+# --- findings from the independent review: ways a dissent was lost on a successful run -----
+
+
+BLUE = page(dissent=[{"voice": "Voice B", "instead": "Use a blue label.", "why": "It reads better."}])
+
+
+def test_trivial_dissent_cannot_hide_a_severe_one(go):
+    res, _ = go(spec(), pages=BLUE, voices={
+        "model-a": "BOTTOM LINE: Yes.\nOBJECTIONS: none",
+        "model-b": "# Heading\nThe floor cannot carry it and will collapse. Also use a blue label."})
+    assert res["success"], res
+    assert "Voice B" in res["report"].split("gave no OBJECTIONS line")[0].splitlines()[-1]
+    assert "floor cannot carry it and will collapse" in res["report"]
+    assert "\n# Heading" not in res["report"]  # quoted, so it cannot pose as a report section
+
+
+@pytest.mark.parametrize("field", ["dissent", "pov_dissent"])
+def test_duplicate_json_keys_stop_the_run(tmp_path, monkeypatch, capsys, field):
+    def twice(d):
+        return json.dumps(d)[:-1] + f', "{field}": []}}'
+
+    kw = {"pages": twice(page())} if field == "dissent" else {"judged": twice(verdict())}
+    res, _ = one(tmp_path, monkeypatch, capsys, spec(), **kw)
+    assert not res["success"]
+    # Hermes parses for us, so the plugin rereads the text it was given.
+    body = json.loads(json.dumps(page()))
+    fake = LLMResult(text=json.dumps(page())[:-1] + ', "dissent": []}', parsed=body)
+    assert panel._parsed(fake) is None
+    assert panel._parsed(LLMResult(text=json.dumps(page()), parsed=body)) == body
+
+
+def two_povs(**extra):
+    sp = spec(("model-a",), **extra)
+    sp["seats"].append({"name": "safety", "brief": "Stop-work call."})
+    return sp
+
+
+AGREE2 = [{"pov": p, "stance": "agreed", "reason": "Same."} for p in ("P1", "P2")]
+
+
+def test_single_voice_objection_reaches_the_report(go):
+    res, calls = go(two_povs(), voices={"model-a": OBJECTING},
+                    judged=verdict(positions=AGREE2, carried_dissent=["P1-A1", "P2-A1"]))
+    assert res["success"], res
+    assert "OBJECTIONS:" in calls[0]["prompt"]
+    assert "floor load rating fails" in res["report"].split("## Dissent")[1].split("\n## ")[0]
+    assert "one model, no dissent possible." in res["report"]
+    res, _ = go(two_povs(), voices={"model-a": OBJECTING}, judged=verdict(positions=AGREE2, carried_dissent=[]))
+    assert res["code"] == "dropped_dissent"
+
+
+def test_legacy_judge_reply_cannot_drop_a_single_voice_objection(go, valid_panel):
+    res, _ = go(spec(("model-a",)), voices={"model-a": OBJECTING}, judged=valid_panel)
+    assert not res["success"]
+
+
+def test_single_voice_without_the_line_is_quoted_in_full(go):
+    res, _ = go(spec(("model-a",)), voices={"model-a": "No. The floor will collapse."},
+                judged=verdict(carried_dissent=[]))
+    assert "The floor will collapse." in res["report"]
+
+
+@pytest.mark.parametrize(("line", "objects"), [
+    ("None.", False), ("None identified.", False), ("No objections to raise.", False),
+    ("None \u2014 the plan is sound.", False), ("None.\n\nKey findings:\n1. Door width", False),
+    ("None, but I refuse to sign for line 4.", True), ("None if the floor is rated.", True),
+    ("None.\nActually the floor will collapse.", True), ("No fire exit.", True),
+    ("Nothing holds the rack up.", True),
+])
+def test_what_counts_as_no_objection(line, objects):
+    import pov_pages
+
+    said = pov_pages.own_words(f"x\nBOTTOM LINE: y\nOBJECTIONS: {line}")
+    assert said["objects"] is objects
+    assert said["objections"] == " ".join(line.split())  # shown word for word either way
+
+
+@pytest.mark.parametrize("head", ["5. OBJECTIONS:", "OBJECTIONS -", "OBJECTIONS (blocking):",
+                                  "**Objections** \u2014", "OBJECTIONS\uff1a", "## Objections\n"])
+def test_other_spellings_of_the_line(head):
+    import pov_pages
+
+    assert pov_pages.own_words(f"BOTTOM LINE: y\n{head} no permit")["objections"] == "no permit"
+
+
+@pytest.mark.parametrize("seat", [{"name": "associate", "brief": None}, {"name": 7, "brief": "b"}])
+def test_odd_seat_values_still_run(go, seat):
+    res, _ = go(spec(seats=[seat]))
+    assert res["success"], res
+
+
+def test_unexpected_error_keeps_paid_answers(tmp_path, monkeypatch, capsys):
+    import pov_pages
+
+    monkeypatch.setattr(pov_pages, "build_page", lambda *a, **k: 1 / 0)
+    res, _ = one(tmp_path, monkeypatch, capsys, spec())
+    assert not res["success"] and len(res["seat_reports"]) == 2
+
+
+def test_blanked_names_come_back_in_the_page(go):
+    """The merge copies the placeholder. The report shows the word the voice wrote."""
+    sp = spec(("b/r1", "gpt-4o"))
+    pg = page(dissent=[{"voice": "Voice A", "instead": "Move it", "why": "Rack [model 1] will collapse"},
+                       page()["dissent"][0]])
+    res, calls = go(sp, voices={"b/r1": "Rack R1 will collapse", "gpt-4o": "As gpt-4o, fine."}, pages=pg,
+                    judged=verdict(carried_dissent=["P1-A1", "P1-B1"], synthesis="See [model 1]."))
+    merge = next(c for c in calls if c["kind"] == "merge")["prompt"]
+    assert "Rack [model 1] will collapse" in merge and "gpt-4o" not in merge
+    assert res["success"], res
+    assert res["panel"]["dissent"][0]["why"] == "Rack R1 will collapse"
+    assert res["panel"]["synthesis"] == "See R1."
+    assert "R1" not in calls[-1]["prompt"]
+
+
+def test_markup_cannot_hide_the_dissent(go):
+    res, _ = go(spec(), judged=verdict(recommendation="``` Add it <!-- <details>"))
+    assert "<!--" not in res["report"] and "<details" not in res["report"] and "```" not in res["report"]
+
+
+def test_unresolved_items_are_citation_checked(go):
+    judged = verdict(**CITED, unresolved=["See https://fabricated.example.test/z"])
+    res, _ = go(spec(), pages=page(**CITED), judged=judged, retrieval=True)
+    assert res["code"] == "citation_mismatch"
+
+
+def test_engine_must_be_a_boolean(go):
+    res, calls = go(spec(lineup=[{"model": "x", "engine": "true"}]))
+    assert res["code"] == "bad_arguments" and not calls

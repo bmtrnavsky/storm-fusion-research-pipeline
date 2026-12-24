@@ -28,11 +28,10 @@ POV pages (on by default): when more than one voice answers a seat, one extra ca
 them into a page of positions, recommendation, pros and cons, and dissent. The merge model
 sees "Voice A, Voice B", never model names. The run stops if a voice or a dissent goes
 missing. Pick the model with "merge": {"model": ...} in the panel file or --merge-model. If
-neither is set, a shared moa aggregator does it, else the judge model, and the report says
-which. Turn pages off with "pov_pages": false or --no-pov-pages. For a research question,
+neither is set, the judge model does it and the report says so. Turn pages off with "pov_pages": false or --no-pov-pages. For a research question,
 set "question_type": "research" to get findings and weak spots in place of pros and cons.
 
---answers FILE replays the raw answers saved in an earlier result, so only the merge and
+--answers FILE replays the raw answers saved in an earlier run_panel.py result, so only the merge and
 judge calls are made.
 
 Endpoint and key come from --base-url / STORM_BASE_URL and the env var named by
@@ -557,7 +556,7 @@ def main(argv=None):
     ap.add_argument(
         "--answers",
         metavar="FILE",
-        help="reuse the raw answers saved in an earlier result; only merge and judge calls are made",
+        help="reuse the raw answers saved in an earlier run_panel.py result; only merge and judge calls are made",
     )
     ap.add_argument("--dry-run", action="store_true", help="print prompts, call nothing")
     ap.add_argument(
@@ -663,11 +662,10 @@ def main(argv=None):
             return 1
 
     if args.dry_run:
-        asked = len(voices) if pages_on else 1
         if not args.answers:
             for seat in seats:
                 print(f"=== seat: {seat['name']} ===")
-                print(_seat_prompt(topic, seat, voices=asked)[0]["content"], end="\n\n")
+                print(_seat_prompt(topic, seat, closing=pages_on)[0]["content"], end="\n\n")
         if pages_on and len(voices) > 1:
             blank = [{"voice": v["voice"], "model": "", "findings": "(filled in at run time)"} for v in voices]
             for seat in seats:
@@ -790,7 +788,7 @@ def main(argv=None):
     try:
         for number, seat in enumerate(seats, 1):
             pov_id = f"P{number}"
-            messages = _seat_prompt(topic, seat, all_sources, voices=len(voices) if pages_on else 1)
+            messages = _seat_prompt(topic, seat, all_sources, closing=pages_on)
             if not pages_on:
                 for index, slot in enumerate(lineup):
                     members = [v for v in voices if v["slot_index"] == index]
@@ -812,19 +810,23 @@ def main(argv=None):
             if len(mine) == 1:
                 pages.append(pov.single_page(pov_id, seat, mine[0]))
                 continue
+            hidden = {}
             parsed, _ = synthesize(
                 merge_slot,
-                pov.merge_prompt(topic, seat, mine, kind, grounded) + json_hint(pov.page_schema(kind)),
+                pov.merge_prompt(topic, seat, mine, kind, grounded, hidden) + json_hint(pov.page_schema(kind)),
                 "merge",
             )
-            pages.append(pov.build_page(parsed, pov_id, seat, mine, kind, grounded))
+            pages.append(pov.build_page(parsed, pov_id, seat, mine, kind, grounded, hidden))
+        hidden = {}
         if pages_on:
-            prompt = pov.judge_prompt(topic, seats, pages, reports, kind, grounded)
+            prompt = pov.judge_prompt(topic, seats, pages, reports, kind, grounded, hidden)
             prompt += json_hint(pov.judge_schema(kind))
         else:
             prompt = _judge_prompt(topic, reports, grounded) + JSON_HINT
-        panel = finish_panel(*synthesize(judge, prompt, "judge"), pages if pages_on else None, kind, grounded)
-    except (ValueError, RuntimeError) as exc:
+        panel = finish_panel(
+            *synthesize(judge, prompt, "judge"), pages if pages_on else None, kind, grounded, hidden
+        )
+    except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(
             json.dumps(
@@ -847,7 +849,8 @@ def main(argv=None):
     merge_note = merge_note if merges else ""
     result = {
         "success": True,
-        "report": pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded),
+        "report": pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded,
+                                    reports),
         "topic": topic,
         "panel": panel,
         **({"pov_pages": pages,

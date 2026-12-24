@@ -90,8 +90,11 @@ def _finish_reason(result: Any) -> str | None:
 
 
 def _parsed(result: Any) -> dict | None:
-    """The structured reply as a plain dict, or None when the model returned prose."""
+    """The structured reply as a plain dict, or None when it was prose or repeated a key."""
     parsed = getattr(result, "parsed", None)
+    text = getattr(result, "text", None)
+    if parsed and isinstance(text, str) and _json_object(text)[1]:
+        return None
     return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
 
 
@@ -126,10 +129,25 @@ def resolve_budgets(max_tokens, judge_max_tokens) -> tuple[int | None, int]:
     return gen, judge
 
 
+class _RepeatedKey(ValueError):
+    """json.loads keeps only the last of two equal keys, which can drop a dissent list."""
+
+
+def _unique(pairs: list[tuple]) -> dict:
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise _RepeatedKey("repeated key")
+    return dict(pairs)
+
+
 def parse_panel_json(text: str) -> dict | None:
-    """Parse a JSON object out of model text. Returns None instead of raising."""
+    """Parse a JSON object out of model text. None for prose or a repeated key."""
+    return _json_object(text)[0]
+
+
+def _json_object(text: str) -> tuple[dict | None, bool]:
+    """(object or None, whether it was refused for a repeated key)."""
     if not isinstance(text, str):
-        return None
+        return None, False
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[-1]
@@ -137,12 +155,14 @@ def parse_panel_json(text: str) -> dict | None:
             cleaned = cleaned.rstrip()[:-3]
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start == -1 or end <= start:
-        return None
+        return None, False
     try:
-        parsed = json.loads(cleaned[start : end + 1])
+        parsed = json.loads(cleaned[start : end + 1], object_pairs_hook=_unique)
+    except _RepeatedKey:
+        return None, True
     except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+        return None, False
+    return (parsed if isinstance(parsed, dict) else None), False
 
 
 def validate_judge_panel(parsed, text: str = "") -> dict:
@@ -173,7 +193,8 @@ def validate_judge_panel(parsed, text: str = "") -> dict:
     return parsed
 
 
-def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources=None) -> dict:
+def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources=None,
+                 table: dict | None = None) -> dict:
     """Validate the judge's reply for either path. Shared by the plugin and run_panel.py."""
     if pages is None or parsed is None or not parsed or pov.is_legacy_verdict(parsed, pages):
         panel = validate_judge_panel(parsed, text)
@@ -182,7 +203,7 @@ def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources
             if problems:
                 raise CitationError("judge synthesis: " + "; ".join(problems))
         return panel
-    return validate_judge_panel(pov.build_verdict(parsed, pages, kind, sources), text)
+    return validate_judge_panel(pov.build_verdict(parsed, pages, kind, sources, table), text)
 
 
 # The judge's reply when POV pages are off.
@@ -336,8 +357,8 @@ PANEL_TOOL_SCHEMA = {
 }
 
 
-def _seat_prompt(topic: str, seat: dict, sources=None, *, voices: int = 1) -> list[dict[str, Any]]:
-    """The question one voice answers. With several voices, each also states its objections."""
+def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False) -> list[dict[str, Any]]:
+    """The question one voice answers. With POV pages on, it also states its objections."""
     questions = "\n".join(f"- {q}" for q in seat.get("questions", [])) or "- (none given)"
     if sources:
         grounding = (
@@ -368,7 +389,7 @@ def _seat_prompt(topic: str, seat: dict, sources=None, *, voices: int = 1) -> li
                 f"Answer these questions from this seat's viewpoint only:\n{questions}\n"
                 f"{grounding}\n"
                 "End with 3-5 key findings."
-                f"{pov.CLOSING_LINES if voices > 1 else ''}"
+                f"{pov.CLOSING_LINES if closing else ''}"
             ),
         }
     ]
@@ -564,7 +585,7 @@ def make_panel_handler(ctx: Any):
                 for voice in voices:
                     slot = voice["slot"]
                     result = ctx.llm.complete(
-                        _seat_prompt(topic, seat, seat_sources, voices=len(voices) if pages_on else 1),
+                        _seat_prompt(topic, seat, seat_sources, closing=pages_on),
                         provider=slot.get("provider"),
                         model=slot.get("model"),
                         temperature=temperature,
@@ -609,16 +630,18 @@ def make_panel_handler(ctx: Any):
                 if len(mine) == 1:
                     pages.append(pov.single_page(pov_id, seat, mine[0]))
                     continue
+                hidden: dict[str, str] = {}
                 merged = structured(
-                    merge_slot, pov.merge_prompt(topic, seat, mine, kind, grounded),
+                    merge_slot, pov.merge_prompt(topic, seat, mine, kind, grounded, hidden),
                     pov.page_schema(kind), "merge", "storm.pov_page",
                 )
                 pages.append(
-                    pov.build_page(_parsed(merged), pov_id, seat, mine, kind, grounded)
+                    pov.build_page(_parsed(merged), pov_id, seat, mine, kind, grounded, hidden)
                 )
+            hidden = {}
             if pages_on:
                 judged = structured(
-                    judge, pov.judge_prompt(topic, seats, pages, reports, kind, grounded),
+                    judge, pov.judge_prompt(topic, seats, pages, reports, kind, grounded, hidden),
                     pov.judge_schema(kind), "judge", "storm.panel",
                 )
             else:
@@ -626,7 +649,8 @@ def make_panel_handler(ctx: Any):
                     judge, _judge_prompt(topic, reports, grounded), SEAT_SCHEMA, "judge", "storm.panel"
                 )
             panel = finish_panel(
-                _parsed(judged), getattr(judged, "text", ""), pages if pages_on else None, kind, grounded
+                _parsed(judged), getattr(judged, "text", ""), pages if pages_on else None, kind,
+                grounded, hidden,
             )
         except (PanelError, CitationError, RetrievalError, pov.PageError) as exc:
             code = getattr(exc, "code", "panel_error")
@@ -662,7 +686,7 @@ def make_panel_handler(ctx: Any):
             {
                 "success": True,
                 "report": pov.render_report(
-                    topic, panel, pages if pages_on else None, kind, merge_note, grounded
+                    topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports
                 ),
                 "topic": topic,
                 "panel": panel,

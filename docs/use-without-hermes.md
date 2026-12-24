@@ -154,7 +154,7 @@ its `report` field.
 - `"question_type": "research"` reports findings and weak spots in place of pros and cons.
 - `"engine": true` on a slot marks an endpoint that merges several models internally. It
   counts as one voice. OpenRouter Fusion is detected without it.
-- `--answers result.json` reuses the raw answers from an earlier result, so only the merge and
+- `--answers result.json` reuses the raw answers from an earlier `run_panel.py` result, so only the merge and
   judge calls are made. The topic, seats and lineup have to match.
 
 **Nested fanout (a mini mixture of agents).** A lineup slot can ask several reference
@@ -165,8 +165,7 @@ models. Each one is its own voice on the POV page:
          "aggregator": {"model": "<merge-model>"}}}
 ```
 
-The aggregator writes the page when no `merge` model is set and every `moa` block names the
-same one. With pages off, it merges its slot in prose as before, and the inner answers are
+The aggregator is only used with pages off. Then it merges its slot in prose as before, and the inner answers are
 saved under `inner_answers`.
 
 This is the script's own stand-in for Hermes MoA. It does not call Hermes presets (those are

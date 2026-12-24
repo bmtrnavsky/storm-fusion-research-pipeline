@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-398%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-438%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -18,7 +18,7 @@ check stops the run. You decide what it means.
 
 When several models answer from one point of view, no objection may disappear before you
 read the report. You read the recommendation, then pros and cons, then who disagreed and
-why. If a dissent goes missing on the way, the run stops.
+why. The run stops if a voice or a listed dissent goes missing on the way.
 
 Inspired by: Shao et al., NAACL 2024, "Assisting in Writing Wikipedia-like Articles
 from Scratch with Large Language Models". This is not a STORM implementation.
@@ -149,10 +149,12 @@ if the judge drops a dissent ID, or if a page fails the citation and quote check
 **The limit.** Code can prove every voice is accounted for. It cannot prove the merge model
 read a voice correctly. So each voice also closes with its own `OBJECTIONS:` line. Code
 copies that line into the report word for word, and adds a dissent entry when the merge
-listed none for that voice. A voice that skips the line is named in the report so you can
-check its raw answer. Every raw answer is saved in `seat_reports`.
+listed none for that voice. If a voice skips the line, the report names it and quotes its
+whole answer at the end. If a voice writes "none" while objecting in its body, only the merge
+can catch it. Every raw answer is saved in `seat_reports`.
 
-A POV with one model reports "one model, no dissent possible." An outside engine that merges
+A POV with one model reports "one model, no dissent possible." If that voice stated an
+objection, it still gets an ID and the judge must carry it. An outside engine that merges
 internally (OpenRouter Fusion, a Hermes MoA preset, or any slot marked `"engine": true`)
 counts as one voice, labeled, with its inner dissent not visible.
 
@@ -309,7 +311,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (398 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (438 passed)._
 
 ## Built by
 

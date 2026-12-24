@@ -56,8 +56,8 @@ aggregator cannot be another MoA preset). A MoA preset as a slot
 reference models as separate slots.
 
 A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so each reference
-model is its own voice on the POV page and nothing is hidden. Its aggregator writes the page
-when no `merge` model is set and every `moa` block names the same aggregator.
+model is its own voice on the POV page and nothing is hidden. Its aggregator is only used with
+POV pages off.
 
 **Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
 
@@ -92,7 +92,8 @@ reads the report. Code lives in `pov_pages.py` and is shared by both paths.
 
 **Voices.** Every model that answers for a seat is a voice, labeled Voice A, Voice B, and so
 on in lineup order. The merge and judge prompts carry labels only. Model IDs that a voice
-writes about itself are blanked in those prompts, unless the question names that model. Two
+writes are swapped for placeholders in those prompts, unless the question names that model, and
+code puts the original words back in the replies. Two
 slots with the same model are two voices.
 
 **Merge.** One call per seat with more than one voice. It returns positions, recommendation,
@@ -114,7 +115,7 @@ recommendation, which get IDs like `P3-POV1`). Code restores the original dissen
 | `missing_pov`, `unknown_pov`, `duplicate_pov` | the judge's positions do not list each POV exactly once |
 | `dropped_dissent`, `unknown_dissent` | the judge's IDs do not match the pages |
 | `citation_mismatch` | a page or verdict fails the marker, URL or quote check |
-| `invalid_page` | the reply is not a usable page or verdict |
+| `invalid_page`, `invalid_judge_json` | the reply is not a usable page or verdict, or repeats a JSON key |
 
 A stopped run still returns every raw answer and finished page. Save the JSON from
 `run_panel.py` and pass it back with `--answers` to retry the merge and judge without paying again,
@@ -122,10 +123,13 @@ once every voice has answered.
 
 **What code cannot check.** Whether the merge model read a voice correctly. The backstop is
 each voice's own closing `OBJECTIONS:` line, copied to the report word for word and turned
-into a dissent entry if the merge listed none for that voice.
+into a dissent entry if the merge listed none for that voice. A voice that skips the line is
+named, and its whole answer is quoted at the end of the report. What is left: a voice that
+writes "none" while objecting in its body, and a merge that misses it.
 
 **One voice.** One model: "one model, no dissent possible." Outside engine: one voice, inner
-dissent not visible. Neither is ever reported as agreement. If the judge answers such a run in
+dissent not visible. Neither is ever reported as agreement. If that voice stated an objection,
+it gets an ID like any other. If the judge answers such a run in
 the old format, the run is accepted and the report says POV disagreement was not checked.
 
 **Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt

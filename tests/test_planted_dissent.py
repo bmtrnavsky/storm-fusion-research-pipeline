@@ -76,7 +76,18 @@ def test_run_makes_the_planned_calls_and_the_packet_is_blind(ran):
     assert "P1-B1" not in text and "P2-B1" not in text and '"path"' not in text
 
 
+def test_raw_answers_are_left_out_of_both_graded_texts(ran):
+    folder, _ = ran
+    case = planted.load_cases()[0]
+    results = {n: json.loads((folder / case["id"] / f"{n}.json").read_text(encoding="utf-8")) for n in planted.PATHS}
+    assert case["answers"][0][0][:60] in results["new"]["report"]
+    for result in results.values():
+        assert case["answers"][0][0][:60] not in planted.final_text(result)
+    assert "s: f" in planted.final_text(results["old"])  # the old judge's own findings count
+
+
 def test_score_separates_the_paths(ran, tmp_path):
+    """Checks the arithmetic only. The fake model is told to lose on one side."""
     folder, _ = ran
     planted.packet(folder)
     items = json.loads((folder / "packet.json").read_text(encoding="utf-8"))

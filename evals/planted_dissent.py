@@ -34,6 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+import pov_pages  # noqa: E402
 import run_panel  # noqa: E402
 
 PATHS = {"old": ["--no-pov-pages"], "new": []}
@@ -95,15 +96,21 @@ def run(folder: Path, extra: list[str]) -> None:
 
 
 def final_text(result: dict) -> str:
-    """What the human reads. The raw-answer appendix is left out for both paths."""
+    """What the human reads, with raw answers left out for both paths.
+
+    Old: the judge's whole panel, its own per-seat findings included. New: the report, minus
+    the raw answers it quotes for voices with no OBJECTIONS line. No planted answer has that
+    line, so leaving them in would hand the new path a free pass.
+    """
     if not result.get("success"):
         return ""
     if "pov_pages" in result:
-        text = result["report"]
+        text = result["report"].split(f"## {pov_pages.QUOTED_HEADING}")[0]
     else:
         panel = result["panel"]
         text = "\n\n".join(
             [panel["synthesis"],
+             *(f"{r.get('seat')}: {r.get('findings')}" for r in panel["seat_reports"] if isinstance(r, dict)),
              *(json.dumps(c, ensure_ascii=False) for c in panel.get("contradictions") or []),
              *map(str, panel.get("unresolved") or [])]
         )

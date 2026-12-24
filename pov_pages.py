@@ -11,7 +11,8 @@ What the checks can and cannot do:
   a dissent entry, and that the judge carried every dissent ID.
 * Code cannot prove the merge model read a voice correctly. So each voice also closes with
   its own OBJECTIONS line. Code copies that line into the report word for word, and turns
-  it into a dissent entry when the merge listed none for that voice.
+  it into a dissent entry when the merge listed none for that voice. When a voice skips the line,
+  the report names it and quotes its whole answer.
 """
 
 from __future__ import annotations
@@ -63,6 +64,10 @@ def read_settings(source: dict) -> tuple[bool, str]:
         raise PageError(
             f"question_type must be one of {sorted(QUESTION_TYPES)}, not {kind!r}", "bad_arguments"
         )
+    for slot in source.get("lineup") or []:
+        for member in [slot, *((slot.get("moa") or {}).get("reference_models") or [])]:
+            if not isinstance(member.get("engine", False), bool):
+                raise PageError(f"engine must be true or false, not {member['engine']!r}", "bad_arguments")
     merge = source.get("merge")
     if merge and not (isinstance(merge, dict) and merge.get("model")):
         raise PageError("merge must be an object with a model", "bad_arguments")
@@ -102,17 +107,12 @@ def expand_voices(lineup: list[dict]) -> list[dict]:
 
 
 def pick_merge(lineup: list[dict], merge: dict | None, judge: dict) -> tuple[dict, str, str]:
-    """(slot, chosen_by, note). The user's pick, else a shared aggregator, else the judge."""
+    """(slot, chosen_by, note). The user's pick, else the judge model, and the note says so."""
     if merge:
         return merge, "you", ""
-    aggregators = [s["moa"]["aggregator"] for s in lineup if (s.get("moa") or {}).get("aggregator")]
-    if aggregators and all(a == aggregators[0] for a in aggregators):
-        return aggregators[0], "aggregator", (
-            "No merge model was set, so the lineup's aggregator did the merging."
-        )
     note = JUDGE_MERGES_NOTE
-    if aggregators:
-        note += " The lineup names different aggregators, and none of them was used."
+    if any((s.get("moa") or {}).get("aggregator") for s in lineup):
+        note += " A moa aggregator is only used when POV pages are off."
     return judge, "judge", note
 
 
@@ -123,9 +123,33 @@ CLOSING_LINES = (
     "BOTTOM LINE: what you would do, in one sentence.\n"
     "OBJECTIONS: what you would refuse to sign off on and the specific reason, or none."
 )
-_OBJECTIONS_RE = re.compile(r"^[ \t>*_#\-]*OBJECTIONS?[ \t*_]*(?::|$)[ \t*_]*", re.I | re.M)
-_BOTTOM_RE = re.compile(r"^[ \t>*_#\-]*BOTTOM LINE[ \t*_]*(?::|$)[ \t*_]*", re.I | re.M)
-_NO_OBJECTION_RE = re.compile(r"^\W*(?:none|no objections?|nothing|n/?a)\W*$", re.I)
+_LEAD = r"^[ \t>*_#\-]*(?:\d+[.)][ \t]*)?[ \t*_]*"
+_TAIL = r"\b[ \t*_]*(?:\([^)\n]{0,40}\))?[ \t*_]*(?:[:\uff1a]|[-\u2013\u2014](?=\s)|$)[ \t*_]*"
+_OBJECTIONS_RE = re.compile(_LEAD + r"OBJECTIONS?" + _TAIL, re.I | re.M)
+_BOTTOM_RE = re.compile(_LEAD + r"BOTTOM LINE" + _TAIL, re.I | re.M)
+# "None", "No objections to raise", then nothing, a findings list, or a plain comment.
+_NONE_RE = re.compile(
+    r"^\W*(?:none(?: identified| noted| to raise| at this time| from me)?"
+    r"|no objections?(?: identified| noted| to raise| at this time| from me)?"
+    r"|nothing|n/?a)\s*(?P<rest>$|[.,;:!\u2013\u2014-].*|\W*key findings.*)",
+    re.I | re.S,
+)
+_QUALIFIER_RE = re.compile(
+    r"\b(?:but|except|however|unless|only|if|although|though|refuse|until|must|not|cannot|never|"
+    r"provided|long as|actually|still|would|risk|fail\w*|collaps\w*)\b|n't\b|n\u2019t\b",
+    re.I,
+)
+
+
+def _means_none(raw: str) -> bool:
+    """True only for a plain "none". Anything qualified counts as an objection."""
+    match = _NONE_RE.match(raw.strip())
+    if not match:
+        return False
+    rest = match.group("rest").strip(" .,;:!*_-\u2013\u2014\n\t")
+    if not rest or re.match(r"[#*\s]*(?:key )?(?:findings|sources)\b", rest, re.I):
+        return True
+    return "\n" not in rest and not _QUALIFIER_RE.search(rest)
 
 
 def _line(value) -> str:
@@ -141,7 +165,10 @@ def _last(pattern: re.Pattern, text: str):
 
 
 def own_words(text: str) -> dict:
-    """The voice's closing lines. ``objections`` is None when it never stated any line."""
+    """The voice's closing lines, word for word. ``objections`` is None when it wrote none.
+
+    ``objects`` is False only when the line plainly says there is no objection.
+    """
     bottom = _last(_BOTTOM_RE, text)
     # The first header after BOTTOM LINE, so a list of "Objection:" lines is kept whole.
     objections = _OBJECTIONS_RE.search(text, bottom.end()) if bottom else None
@@ -151,20 +178,49 @@ def own_words(text: str) -> dict:
         if match is None:
             return ""
         end = other.start() if other is not None and other.start() > match.start() else len(text)
-        return _line(text[match.end() : end])
+        return text[match.end() : end]
 
-    said = section(objections, bottom)
-    if _NO_OBJECTION_RE.match(said):
-        said = "none"
-    return {"bottom_line": section(bottom, objections), "objections": said or None}
+    raw = section(objections, bottom)
+    return {
+        "bottom_line": _line(section(bottom, objections)),
+        "objections": _line(raw) or None,
+        "objects": bool(raw.strip()) and not _means_none(raw),
+    }
 
 
-def _hide_names(text: str, names: set[str], question: str) -> str:
-    """Blank the lineup's model IDs, unless the question itself is about that model."""
-    for name in sorted(names, key=len, reverse=True):
-        if name.lower() not in question.lower():
-            text = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", "[a voice]", text, flags=re.I)
-    return text
+def _hide_names(text: str, names: set[str], question: str, table: dict[str, str]) -> str:
+    """Swap the lineup's model IDs for placeholders, and remember what each one stood for.
+
+    ``table`` maps "[model 1]" to the exact words it replaced, so ``restore_names`` can put
+    them back: an ID like "r1" may also be the rack an objection is about. A model that the
+    question itself is about is left alone.
+    """
+    def swap(match):
+        word = match.group(0)
+        for token, original in table.items():
+            if original == word:
+                return token
+        table[f"[model {len(table) + 1}]"] = word
+        return f"[model {len(table)}]"
+
+    names = {n for n in names if n.lower() not in question.lower()}
+    if not names:
+        return text
+    pattern = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.sub(rf"(?<![\w.-])(?:{pattern})(?![\w-])", swap, text, flags=re.I)
+
+
+def restore_names(value, table: dict[str, str]):
+    """Undo ``_hide_names`` anywhere inside a merge or judge reply."""
+    if isinstance(value, str):
+        for token, original in table.items():
+            value = value.replace(token, original)
+        return value
+    if isinstance(value, list):
+        return [restore_names(v, table) for v in value]
+    if isinstance(value, dict):
+        return {k: restore_names(v, table) for k, v in value.items()}
+    return value
 
 
 def _model_names(reports: list[dict]) -> set[str]:
@@ -180,7 +236,7 @@ def _model_names(reports: list[dict]) -> set[str]:
 
 
 def _question_text(topic: str, seat: dict) -> str:
-    return " ".join([topic, seat["name"], seat.get("brief", ""), *map(str, seat.get("questions") or [])])
+    return " ".join([str(topic), str(seat["name"]), str(seat.get("brief") or ""), *map(str, seat.get("questions") or [])])
 
 
 # --- schemas ----------------------------------------------------------------------------
@@ -261,18 +317,21 @@ def _sources_rule(sources) -> str:
     )
 
 
-def merge_prompt(topic: str, seat: dict, reports: list[dict], kind: str, sources=None) -> str:
+def merge_prompt(topic: str, seat: dict, reports: list[dict], kind: str, sources=None,
+                 table: dict | None = None) -> str:
+    """``table`` is filled with the hidden names, for ``build_page`` to restore."""
     question = _question_text(topic, seat)
+    table = {} if table is None else table
     names = _model_names(reports)
     answers = "\n\n".join(
-        f"=== {r['voice']} ===\n{_hide_names(r['findings'], names, question)}" for r in reports
+        f"=== {r['voice']} ===\n{_hide_names(r['findings'], names, question, table)}" for r in reports
     )
     asked = "\n".join(f"- {q}" for q in seat.get("questions") or []) or "- (none given)"
     labels = ", ".join(r["voice"] for r in reports)
     return (
         "You are merging several answers given from one point of view on a perspective panel. "
         "Report what each voice said. You are not a voice and you do not decide.\n"
-        f"Point of view: {seat['name']}. {seat.get('brief', '')}\n"
+        f"Point of view: {seat['name']}. {seat.get('brief') or ''}\n"
         f"Topic: {topic}\nQuestions:\n{asked}\n\n"
         f"{answers}\n{_sources_rule(sources)}\n"
         "Fill in the page in this order:\n"
@@ -289,9 +348,8 @@ def merge_prompt(topic: str, seat: dict, reports: list[dict], kind: str, sources
     )
 
 
-def _page_for_judge(page: dict, reports: list[dict], question: str) -> str:
+def _page_for_judge(page: dict, reports: list[dict], names: set[str], question: str, table: dict) -> str:
     head = f"=== {page['pov']}: {page['seat']} ==="
-    names = _model_names(reports)
     if page["merged"]:
         shown = {
             k: ([{f: v for f, v in e.items() if f != "model"} for e in val] if isinstance(val, list) else val)
@@ -300,15 +358,19 @@ def _page_for_judge(page: dict, reports: list[dict], question: str) -> str:
         }
         body = json.dumps(shown, ensure_ascii=False, indent=1)
     else:
-        body = f"({page['note']})\n{reports[0]['findings']}"
-    return f"{head}\n{_hide_names(body, names, question)}"
+        own = "".join(f"\nDissent {d['id']}: {d['why']}" for d in page["dissent"])
+        body = f"({page['note']})\n{reports[0]['findings']}{own}"
+    return f"{head}\n{_hide_names(body, names, question, table)}"
 
 
 def judge_prompt(topic: str, seats: list[dict], pages: list[dict], reports: list[dict], kind: str,
-                 sources=None) -> str:
+                 sources=None, table: dict | None = None) -> str:
+    """``table`` is filled with the hidden names, for ``build_verdict`` to restore."""
+    table = {} if table is None else table
+    names = _model_names(reports)
+    question = " ".join(_question_text(topic, s) for s in seats)
     chunks = "\n\n".join(
-        _page_for_judge(p, [r for r in reports if r["pov"] == p["pov"]], _question_text(topic, s))
-        for s, p in zip(seats, pages)
+        _page_for_judge(p, [r for r in reports if r["pov"] == p["pov"]], names, question, table) for p in pages
     )
     povs = ", ".join(f"{p['pov']} ({p['seat']})" for p in pages)
     ids = ", ".join(d["id"] for p in pages for d in p.get("dissent", [])) or "(none)"
@@ -429,23 +491,45 @@ def _voice_resolver(labels: list[str]):
     return resolve
 
 
-def single_page(pov: str, seat: dict, report: dict) -> dict:
-    """A POV with one voice: nothing to merge, and never reported as agreement."""
+def _own_dissent(voice: str, said: dict) -> dict:
+    """A dissent entry made by code from the voice's own closing lines."""
     return {
-        "pov": pov,
-        "seat": seat["name"],
-        "merged": False,
-        "note": ENGINE_NOTE if report["engine"] else ONE_MODEL_NOTE,
-        "positions": [],
-        "dissent": [],
+        "voice": voice,
+        "instead": said["bottom_line"] or "(not stated)",
+        "why": said["objections"],
+        "added_by": "code",
     }
 
 
-def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sources=None) -> dict:
+def single_page(pov: str, seat: dict, report: dict) -> dict:
+    """A POV with one voice: nothing to merge, and never reported as agreement.
+
+    Its own objection still gets an ID, because the judge may recommend against it.
+    """
+    said = own_words(report["findings"])
+    dissent = []
+    if said["objects"]:
+        entry = _own_dissent(report["voice"], said)
+        dissent = [{"id": f"{pov}-{report['voice'][-1]}1", "voice": report["voice"], "model": report["model"],
+                    **{k: entry[k] for k in ("instead", "why", "added_by")}}]
+    return {
+        "pov": pov,
+        "seat": str(seat["name"]),
+        "merged": False,
+        "note": ENGINE_NOTE if report["engine"] else ONE_MODEL_NOTE,
+        "positions": [],
+        "own_words": said,
+        "dissent": dissent,
+    }
+
+
+def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sources=None,
+               table: dict | None = None) -> dict:
     """Check the merge's output, then add IDs, model names and the voices' own words."""
     where = f"POV page {pov} ({seat['name']})"
     if not isinstance(parsed, dict):
         raise PageError(f"{where}: the merge model did not return a page", "invalid_page")
+    parsed = restore_names(parsed, table or {})
     labels = [r["voice"] for r in reports]
     resolve = _voice_resolver(labels)
     positions = _positions(parsed, "voice", resolve, labels, where, "voice")
@@ -463,16 +547,8 @@ def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sou
     said = {r["voice"]: own_words(r["findings"]) for r in reports}
     covered = {d["voice"] for d in dissent}
     for label in labels:
-        objections = said[label]["objections"]
-        if label not in covered and objections not in (None, "none"):
-            dissent.append(
-                {
-                    "voice": label,
-                    "instead": said[label]["bottom_line"] or "(see its own words)",
-                    "why": objections,
-                    "added_by": "code",
-                }
-            )
+        if label not in covered and said[label]["objects"]:
+            dissent.append(_own_dissent(label, said[label]))
     counts: dict[str, int] = {}
     numbered = []
     for entry in sorted(dissent, key=lambda d: labels.index(d["voice"])):
@@ -490,7 +566,7 @@ def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sou
         )
     return {
         "pov": pov,
-        "seat": seat["name"],
+        "seat": str(seat["name"]),
         "merged": True,
         "note": "",
         "positions": [
@@ -513,16 +589,17 @@ def is_legacy_verdict(parsed, pages: list[dict]) -> bool:
     """An old-style judge reply, acceptable only when no POV had anything to merge."""
     return (
         isinstance(parsed, dict)
-        and not any(p["merged"] for p in pages)
+        and not any(p["merged"] or p["dissent"] for p in pages)
         and not any(k in parsed for k in ("positions", "recommendation", "carried_dissent", "pov_dissent"))
     )
 
 
-def build_verdict(parsed, pages: list[dict], kind: str, sources=None) -> dict:
+def build_verdict(parsed, pages: list[dict], kind: str, sources=None, table: dict | None = None) -> dict:
     """Check the judge's output and put the original dissent text back in by ID."""
     where = "judge verdict"
     if not isinstance(parsed, dict):
         raise PageError(f"{where}: the judge did not return a verdict", "invalid_judge_json")
+    parsed = restore_names(parsed, table or {})
     povs = [p["pov"] for p in pages]
     names = [p["seat"].strip().lower() for p in pages]
 
@@ -553,7 +630,10 @@ def build_verdict(parsed, pages: list[dict], kind: str, sources=None) -> dict:
     _require_dissent(positions, added, "pov", where)
     _check_citations(
         [recommendation, *checked, _line(parsed.get("synthesis")), *(p["reason"] for p in positions.values()),
-         *(d[k] for d in added for k in ("instead", "why"))],
+         *(d[k] for d in added for k in ("instead", "why")),
+         *map(_line, parsed.get("unresolved") or []),
+         *(_line(c.get(k)) for c in parsed.get("contradictions") or [] if isinstance(c, dict)
+           for k in ("claim", "weight"))],
         sources, where, require=False,
     )
     seat_of = {p["pov"]: p["seat"] for p in pages}
@@ -598,7 +678,7 @@ def build_verdict(parsed, pages: list[dict], kind: str, sources=None) -> dict:
 
 def _own(position: dict) -> str:
     if position["objections"] is None:
-        return ""
+        return position["bottom_line"]
     return f"{position['bottom_line']} Objections: {position['objections']}".strip()
 
 
@@ -618,7 +698,9 @@ def _dissent_md(panel: dict, pages: list[dict]) -> list[str]:
         who = f"{d['seat']}, {d['voice']} ({d['model']})" if d["voice"] else f"{d['seat']}, the whole POV"
         out += [f"**{d['id']}: {who}**", "", f"- Would do instead: {d['instead']}", f"- Why: {d['why']}"]
         if d["added_by"] == "code":
-            out.append("- Note: the merge did not list this. It comes from the voice's own closing lines.")
+            merged = (d["pov"], d["voice"]) in voices
+            out.append("- Note: these are the voice's own closing lines"
+                       + (". The merge did not list this." if merged else ", from a POV with one voice."))
         elif d["voice"] and _own(voices[(d["pov"], d["voice"])]):
             out.append(f"- In its own words: {_own(voices[(d['pov'], d['voice'])])}")
         out.append("")
@@ -627,6 +709,8 @@ def _dissent_md(panel: dict, pages: list[dict]) -> list[str]:
         who = f"- {p['seat']} ({p['pov']}): "
         if not p["merged"]:
             status.append(who + p["note"])
+            if p["own_words"]["objections"] is None:
+                status.append(who + "its voice gave no OBJECTIONS line. Its full answer is quoted at the end.")
             continue
         if not p["dissent"]:
             status.append(who + f"the merge read all {len(p['positions'])} voices as agreed.")
@@ -635,19 +719,40 @@ def _dissent_md(panel: dict, pages: list[dict]) -> list[str]:
         for v in p["positions"]:
             if v["engine"]:
                 status.append(who + f"{v['voice']} ({v['model']}) is {ENGINE_NOTE}")
-        heard = {d["voice"] for d in p["dissent"]}
-        quiet = [f"{v['voice']} ({v['model']})" for v in p["positions"]
-                 if v["objections"] is None and v["voice"] not in heard]
+        quiet = [f"{v['voice']} ({v['model']})" for v in p["positions"] if v["objections"] is None]
         if quiet:
             status.append(
-                who + f"{', '.join(quiet)} did not state its objections in a closing line, so only the "
-                "merge's reading says it agreed. Its raw answer is in seat_reports."
+                who + f"{', '.join(quiet)} gave no OBJECTIONS line, so the merge may have missed or softened "
+                "an objection. The full answer is quoted at the end."
             )
     return out + status + [""]
 
 
+QUOTED_HEADING = "Full answers with no OBJECTIONS line"
+
+
+def _quoted_answers(pages: list[dict], reports: list[dict]) -> list[str]:
+    """Raw answers code could not find an objections line in: only a reader can check them."""
+    out = []
+    for p in pages:
+        quiet = {v["voice"] for v in p["positions"] if v["objections"] is None}
+        if not p["merged"] and p["own_words"]["objections"] is None:
+            quiet = {r["voice"] for r in reports if r["pov"] == p["pov"]}
+        for r in reports:
+            if r["pov"] == p["pov"] and r["voice"] in quiet:
+                out += [f"**{p['seat']} ({p['pov']}), {r['voice']} ({r['model']})**", ""]
+                out += [f"> {line}".rstrip() for line in r["findings"].splitlines()] + [""]
+    return [f"## {QUOTED_HEADING}", "", *out] if out else []
+
+
+def _no_markup(text: str) -> str:
+    """Model text cannot open a comment, a tag or a code fence that hides what follows."""
+    text = re.sub(r"<(?=[!/?a-zA-Z])", "&lt;", text)
+    return text.replace("```", "\'\'\'").replace("~~~", "---")
+
+
 def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, merge_note: str = "",
-                  sources=None) -> str:
+                  sources=None, reports: list[dict] = ()) -> str:
     """Recommendation, pros and cons, dissent, then the detail behind them."""
     out = [f"# {_line(topic)}", ""]
     if pages is None or "positions" not in panel:
@@ -658,8 +763,10 @@ def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, 
     else:
         out += ["## Recommendation", "", panel["recommendation"], "", *_claims_md(panel, kind, "##")]
         out += ["## Dissent", "", *_dissent_md(panel, pages)]
+        own = {p["pov"]: _own(p["own_words"]) for p in pages if not p["merged"]}
         out += ["## Where each POV stood", ""]
-        out += [f"- {p['seat']} ({p['pov']}): {p['stance']}. {p['reason']}" for p in panel["positions"]]
+        out += [f"- {p['seat']} ({p['pov']}): {p['stance']}. {p['reason']}"
+                + (f" In its own words: {own[p['pov']]}" if own.get(p["pov"]) else "") for p in panel["positions"]]
         out.append("")
         for p in pages:
             if not p["merged"]:
@@ -679,4 +786,5 @@ def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, 
         out += ["## About this run", "", merge_note, ""]
     if sources:
         out += ["## Sources", "", *(f"- [S{i}] {_line(s.title)}: {s.url}" for i, s in enumerate(sources, 1)), ""]
-    return "\n".join(out)
+    out += _quoted_answers(pages or [], list(reports))
+    return _no_markup("\n".join(out))
