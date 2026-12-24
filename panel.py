@@ -612,7 +612,9 @@ PANEL_TOOL_SCHEMA = {
                 "type": "string",
                 "description": (
                     "Facts the human gave you that every voice needs, word for word. Not sources you "
-                    "found: finding those is each voice's job."
+                    "found: finding those is each voice's job. Voices read this before they pick their web "
+                    "searches, and are told to keep private details out of them, but code cannot guarantee it. "
+                    "Leave out client names and anything the human would not want in a search."
                 ),
             },
             "timeout": {
@@ -634,7 +636,8 @@ PANEL_TOOL_SCHEMA = {
 }
 
 
-def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False, listed: str = "") -> list[dict[str, Any]]:
+def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False, listed: str = "",
+                 context: str = "") -> list[dict[str, Any]]:
     """The question one voice answers. With the brief on, it also states its objections."""
     questions = "\n".join(f"- {q}" for q in seat.get("questions", [])) or "- (none given)"
     if sources:
@@ -656,7 +659,7 @@ def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False,
         grounding = (
             "No retrieval sources are available for this run. Mark every factual claim "
             "unverified and do not fabricate citations or URLs."
-        )
+        ) + own.told(context)
     return [
         {
             "role": "user",
@@ -960,7 +963,7 @@ def make_panel_handler(ctx: Any):
             number, seat, voice = asked[index]
             # One global, stable numbering so a seat's [S2] and the judge's [S2] match.
             listed = pov._fenced(desk.shown(index)) if retrieval_on else ""
-            prompt = _seat_prompt(topic, seat, listed or None, closing=brief_on, listed=listed)[0]["content"]
+            prompt = _seat_prompt(topic, seat, listed or None, closing=brief_on, listed=listed, context=context)[0]["content"]
             refused: list[dict] = []
             while True:
                 try:
@@ -1018,11 +1021,12 @@ def make_panel_handler(ctx: Any):
             listed = own.listing(desk.everything, cited, full=False) if retrieval_on else ""
             if brief_on:
                 judged = ask_judge(
-                    pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden, listed),
+                    pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden, listed)
+                    + ('' if retrieval_on else own.told(context)),
                     pov.judge_schema(kind),
                 )
             else:
-                judged = ask_judge(_judge_prompt(topic, reports, grounded, listed), SEAT_SCHEMA)
+                judged = ask_judge(_judge_prompt(topic, reports, grounded, listed) + ('' if retrieval_on else own.told(context)), SEAT_SCHEMA)
             clock.done("judge")
             panel = finish_panel(
                 _parsed(judged), getattr(judged, "text", ""), topic, seats, reports, kind,

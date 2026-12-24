@@ -257,7 +257,7 @@ def cli(tmp_path, monkeypatch, capsys, *argv, **extra):
             kind = "plan" if "about to do your own research" in text else "merge" if seat == "merge" else "answer"
             own = re.findall(rf"\[S(\d+)\] About {seat} {model}", text) or re.findall(r"\[S(\d+)\] About", text)
             out = f"SEARCH: {seat} {model} evidence" if kind == "plan" else (
-                f"The plan holds up well enough [S{own[0]}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
+                f"The plan holds up well enough{f' [S{own[0]}]' if own else ''}.\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
         bodies.append((kind, model, text))
         return {"model": model, "choices": [{"message": {"content": out}, "finish_reason": "stop"}], "usage": {"total_tokens": 7}}
 
@@ -358,3 +358,32 @@ def test_voices_are_asked_for_first_hand_evidence_but_not_told_where_to_look():
     for _, _, _, text in [*host.of("plan"), *host.of("answer")]:
         assert "first-hand" in text and "sells" in text
     assert all("Where you look is up to you" in c[3] for c in host.of("plan"))
+
+
+# --- the final review: real problems in normal use ----------------------------------------
+
+
+@pytest.mark.parametrize("brief", [True, False])
+def test_the_humans_facts_reach_everyone_when_research_is_off(tmp_path, monkeypatch, capsys, brief):
+    old = {"seat_reports": [{"seat": "ops", "findings": "f"}], "synthesis": "ok", "contradictions": [], "unresolved": []}
+    host = Host(answer=lambda s, m, t: "Fine.\nBOTTOM LINE: Yes.\nOBJECTIONS: none", judged=None if brief else lambda p: old)
+    assert go(host, retrieval=False, brief=brief, context="Hard limit: 5k dollars.")["success"]
+    assert len(host.calls) == 5 and all("Hard limit: 5k dollars." in c[3] for c in host.calls)
+    res, bodies = cli(tmp_path, monkeypatch, capsys, "--retrieval", "off", context="Hard limit: 5k dollars.", brief=brief)
+    assert len(bodies) >= 4 and all("Hard limit: 5k dollars." in text for _, _, text in bodies)
+
+
+def test_voices_are_told_to_keep_the_humans_private_facts_out_of_searches():
+    host = Host()
+    go(host, context="Client Acme Health had an outage.")
+    assert all("Never put names, figures or other private details from it into a search" in c[3] for c in host.of("plan"))
+    told = panel.PANEL_TOOL_SCHEMA["parameters"]["properties"]["context"]["description"]
+    assert "search" in told and "private" in told
+
+
+def test_a_stuck_search_cannot_hold_the_run(monkeypatch):
+    monkeypatch.setattr(research, "SEARCH_SECONDS", 0.2)
+    done = threading.Event()
+    res = go(Host(search=lambda a: done.wait(5) and "{}"))
+    done.set()
+    assert res["code"] == "retrieval_failed" and "took too long" in res["error"] and res["timing"]["total"] < 3

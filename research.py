@@ -16,9 +16,11 @@ from typing import Any
 
 if __package__:
     from .citations import CitationError, extract_citations, normalize_url
+    from .parallel import CallTimeout, bounded
     from .retrieval import RetrievalError, Source, compose_query, redact
 else:
     from citations import CitationError, extract_citations, normalize_url
+    from parallel import CallTimeout, bounded
     from retrieval import RetrievalError, Source, compose_query, redact
 
 MAX_QUERIES = 4  # searches one voice may ask for
@@ -77,6 +79,10 @@ def plan_prompt(topic: str, seat: dict, context: str) -> str:
     """Asks one voice what it wants to look up. It is not shown anyone else's searches."""
     questions = "\n".join(f"- {q}" for q in seat.get("questions") or []) or "- (none given)"
     told = f"What the human told you:\n{context}\n" if context else ""
+    private = (
+        "What the human told you is private. Never put names, figures or other private details from it into a "
+        "search, unless the topic itself names them.\n" if context else ""
+    )
     return (
         f"You are the {seat['name']} seat on a perspective panel. You are about to do your own research.\n"
         f"Seat brief: {seat.get('brief') or ''}\n"
@@ -84,9 +90,14 @@ def plan_prompt(topic: str, seat: dict, context: str) -> str:
         f"You will have to answer these from this seat's viewpoint:\n{questions}\n\n"
         f"Choose 2 to {MAX_QUERIES} web searches that this seat would run to make a good decision. Between them, "
         f"look for the pros and the cons as this seat sees them. Where you look is up to you. {EVIDENCE} Each one is a short "
-        "search, under 15 words, and never private details about a person.\n"
+        f"search, under 15 words, and never private details about a person.\n{private}"
         "Reply with only the searches, one per line, each starting with SEARCH:"
     )
+
+
+def told(context: str) -> str:
+    """The human's facts, for a run with no research. With research they are source S1."""
+    return f"\nWhat the human told you:\n{context}" if context else ""
 
 
 def read_plan(text: str) -> list[str]:
@@ -148,7 +159,10 @@ class Desk:
                 mine["queries"] = [fallback]
                 mine["problems"].append("gave no searches, so code searched the topic for it")
         try:
-            mine["sources"], problems = find(mine["queries"], self.searcher, self.reader, self.top_k)
+            mine["sources"], problems = bounded(
+                lambda: find(mine["queries"], self.searcher, self.reader, self.top_k), SEARCH_SECONDS)
+        except CallTimeout:
+            raise RetrievalError(f"searching took too long for seat {seat['name']!r}" + (f" ({who})" if who else "")) from None
         except RetrievalError as exc:
             raise RetrievalError(f"{exc} for seat {seat['name']!r}" + (f" ({who})" if who else "")) from None
         except Exception as exc:  # a bug in a search adapter still fails closed

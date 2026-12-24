@@ -888,7 +888,7 @@ def main(argv=None):
     def question(seat, indexes, closing):
         """The seat's question with only these voices' own pages under it."""
         if not grounded:
-            return _seat_prompt(topic, seat, closing=closing)
+            return _seat_prompt(topic, seat, closing=closing, context=context)
         numbers = sorted({n for i in indexes for n in desk.owned[i]})
         listed = pov._fenced(own.listing(desk.everything, numbers, full=True))
         return _seat_prompt(topic, seat, listed, closing=closing, listed=listed)
@@ -979,7 +979,7 @@ def main(argv=None):
             prompt += json_hint(pov.judge_schema(kind))
         else:
             prompt = _judge_prompt(topic, reports, sources, listed) + JSON_HINT
-        reply = ask_judge(prompt)
+        reply = ask_judge(prompt + ("" if grounded else own.told(context)))
         clock.done("judge")
         panel = finish_panel(*reply, topic, seats, reports, kind, sources, hidden, brief_on)
         for text in own.texts(panel) if grounded else []:

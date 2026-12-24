@@ -185,7 +185,7 @@ human's own facts; it is `[S1]` for everyone and is not counted as research. The
 asks each voice for the pros and cons as its seat sees them, then for its own call. It does not tell a voice
 to argue against itself or to aim for the middle. It asks voices to prefer first-hand evidence and to treat a
 page that sells something as weak evidence for what it sells. It never tells them where to look. A voice whose searches all fail
-stops the run before any answer is paid for. A single failed search or page is listed in the appendix.
+stops the run before any answer is paid for, and so does one that takes over three minutes to search and read. A single failed search or page is listed in the appendix.
 `retrieval.overlap` counts the pages found by one voice and by several. A panel makes 2 calls per answer plus
 the judge. There is no shared list and no option for one. With one model and no Hermes web tools, code
 writes each seat's search, so that run makes one call per answer. A replay with `--answers` keeps each voice
