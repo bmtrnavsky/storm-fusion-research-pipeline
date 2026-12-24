@@ -13,7 +13,8 @@ files, tool arguments and result fields from 0.6 still work.
 - Every answer is marked agrees, agrees with conditions, or disagrees. The run stops if one is missing,
   unknown or counted twice.
 - Dissent is quoted, never paraphrased. Code finds each quote in the saved answer and prints the whole
-  sentence, after the model's own closing line. Dissent that could change the decision is in the brief.
+  sentence, after the model's own closing line. Every model's closing line is in the brief, whatever
+  group the judge put it in. Dissent that could change the decision is in the brief.
   The rest is named there and quoted in the appendix.
 - With one model, the brief reports where the points of view conflict. Calling that consensus stops the
   run. Fusion, Hermes MoA presets and slots marked `engine: true` count as one voice with inner dissent

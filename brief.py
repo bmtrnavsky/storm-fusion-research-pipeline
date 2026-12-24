@@ -8,12 +8,12 @@ Who does what:
 
 * The judge writes the recommendation, pros and cons, a section per point of view (POV), and
   the open questions. It also marks each answer: agrees, agrees with conditions, disagrees.
-* Code never lets the judge describe a model's position in the judge's own words. A position is
-  shown as the model's own BOTTOM LINE plus a quote that code found in the saved answer.
+* Code never lets the judge describe a model's position in the judge's own words. Every model's own
+  BOTTOM LINE is in the brief. A dissent adds a quote that code found in the saved answer.
 * Code stops the run if any answer is missing from the judge's account.
 
-What code cannot prove: that the judge put an answer in the right one of the three groups. So
-every disagreement is named in the brief, and every objection is listed in the appendix.
+What code cannot prove: that the judge put an answer in the right one of the three groups. So the
+brief shows every closing line whatever its group, and the appendix lists every objection.
 """
 
 from __future__ import annotations
@@ -380,7 +380,7 @@ def judge_prompt(topic: str, seats: list[dict], reports: list[dict], kind: str,
     one = bool(reports) and is_one_model(reports)
     low, high = target_words(max(len(seats), 1), one, importance)
     middle = (low + high) // 2
-    per_pov = int(middle * 0.32 / max(len(seats), 1))
+    per_pov = int(middle * 0.28 / max(len(seats), 1))
     chunks = []
     for number, seat in enumerate(seats, 1):
         asked = "".join(f"\n- {q}" for q in seat.get("questions") or [])
@@ -408,7 +408,8 @@ def judge_prompt(topic: str, seats: list[dict], reports: list[dict], kind: str,
         "make). At most 100 words in all.\n"
         f"- answers: every answer exactly once. The full list is: {ids}. Leaving one out stops the "
         "run. Compare what the answer asks for with your recommendation, not with the topic:\n"
-        "  - agrees: your recommendation already does everything it insists on.\n"
+        "  - agrees: your recommendation already does everything it insists on. Check every condition "
+        "in its BOTTOM LINE against your recommendation before you choose this.\n"
         "  - agrees_with_conditions: same direction, but it insists on a step, test, limit or "
         "wording that your recommendation leaves out.\n"
         "  - disagrees: it would do something else.\n"
@@ -732,6 +733,18 @@ def _in_own_words(row: dict) -> list[str]:
     return out or [_plain(row["objections"])]
 
 
+def _stood(row: dict) -> str:
+    """Where one model stood, in its own words, whatever label the judge gave it.
+
+    The label is an opinion. In two live runs on the same answers, one model was filed as
+    "agrees with conditions" and then as "agrees", and its condition vanished from the brief.
+    """
+    head = f"- **{_who(row)}, {POSITIONS[row['position']]}:** "
+    if row["in_brief"]:
+        return head + "quoted under Who disagreed and why."
+    return head + (row["bottom_line"] or (row["quotes"] or ["it wrote no closing line. See the appendix."])[0])
+
+
 def _dissent_section(panel: dict) -> list[str]:
     rows, seat = panel["answers"], {p["pov"]: p["seat"] for p in panel["povs"]}
     out = []
@@ -752,7 +765,7 @@ def _dissent_section(panel: dict) -> list[str]:
         rest = [r for r in rows if r["position"] == position and not r["in_brief"]]
         if rest:
             out += [f"Also {verb}, but the judge saw nothing that changes the decision: "
-                    + ", ".join(f"{r['seat']}, {_who(r)}" for r in rest) + ". Their words are in the appendix.", ""]
+                    + ", ".join(f"{r['seat']}, {_who(r)}" for r in rest) + ". Their reasons are in the appendix.", ""]
     quiet = [r for r in rows if r["position"] == "agrees" and r["objections"] is None]
     if quiet:
         out += ["Counted as agreeing on the judge's reading alone, because the answer had no objections line: "
@@ -786,8 +799,8 @@ def render_brief(topic: str, panel: dict, kind: str, sources=None, appendix: str
         out.append("")
     out += ["## Points of view", ""]
     for p in panel["povs"]:
-        stood = "; ".join(f"{_who(r)} {POSITIONS[r['position']]}" for r in panel["answers"] if r["pov"] == p["pov"])
-        out += [f"### {p['seat']}", "", p["view"], "", f"*{stood}*", ""]
+        out += [f"### {p['seat']}", "", p["view"], ""]
+        out += [_stood(r) for r in panel["answers"] if r["pov"] == p["pov"]] + [""]
     out += ["## Who disagreed and why", "", *_dissent_section(panel)]
     out += ["## What we don't know", ""]
     out += [f"- {u['unknown']} **Would settle it:** {u['settle']}" for u in panel["unknowns"]] or ["- Nothing listed."]

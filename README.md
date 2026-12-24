@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-637%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-649%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -137,8 +137,8 @@ never changes:
 1. **Answer.** Recommendation, confidence, and what only you can decide. Under 150 words.
 2. **Pros and cons** that could change the decision, each with its source or marked unverified.
    Research questions (`"question_type": "research"`) get findings and weak spots instead.
-3. **One section per POV**, with where each model stood: agrees, agrees with conditions, or
-   disagrees.
+3. **One section per POV**, with each model's own closing line and where it stood: agrees, agrees
+   with conditions, or disagrees.
 4. **Who disagreed and why.** The model's own closing line, plus the sentence with its strongest
    reason.
 5. **What we don't know**, and what would settle it.
@@ -170,8 +170,9 @@ that merges internally (OpenRouter Fusion, a Hermes MoA preset, or a slot marked
 `"engine": true`) is one voice, with its inner dissent not visible.
 
 **The limit.** Code proves every answer was counted and every quote is real. It cannot prove the
-judge put an answer in the right group. So each model also closes with its own `OBJECTIONS:` line,
-and code copies every one into the appendix, including those from answers marked "agrees".
+judge put an answer in the right group, and the same answers can be grouped differently on a second
+run. So the brief shows every model's own closing line whatever its group, and code copies every
+`OBJECTIONS:` line into the appendix, including those from answers marked "agrees".
 
 | Setting | Panel file or tool argument | `run_panel.py` flag |
 |---|---|---|
@@ -340,7 +341,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (637 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (649 passed)._
 
 ## Built by
 

@@ -292,6 +292,8 @@ def test_dissent_that_matters_is_quoted_and_the_rest_is_named_and_kept(go):
     assert "> I would not add the station before the dock door is fixed." in dissent
     assert "Also set conditions" in dissent and "model-c (P1-C)" in dissent
     assert "Paint the line yellow" not in res["report"] and "Paint the line yellow" in res["appendix"]
+    assert "- **model-a (P1-A), agrees:** Add the station." in res["report"]
+    assert "- **model-b (P1-B), disagrees:** quoted under" in res["report"]
     assert "3 answers: 1 agree, 1 agree with conditions, 1 disagree." in res["report"]
 
 
@@ -328,6 +330,16 @@ def test_the_position_is_the_models_own_line_whatever_the_judge_picks(go):
         "quotes": ["this can publish as a design report with motivations"]}}))
     dissent = section(res["report"], "Who disagreed and why")
     assert "> Publish only after those sentences are cut and a same-task head-to-head exists." in dissent
+
+
+@pytest.mark.parametrize("position", ["agrees", "agrees_with_conditions", "disagrees"])
+@pytest.mark.parametrize("matters", [True, False])
+def test_a_wrong_label_cannot_hide_a_condition(go, position, matters):
+    """Live: the same answers were judged twice, and GLM's test condition vanished the second time."""
+    res, _ = go(spec(), voices={"model-b": GLM}, judged=verdict({"P1-B": {
+        "position": position, "changes_decision": matters,
+        "quotes": ["this can publish as a design report with motivations"]}}))
+    assert res["report"].count("a same-task head-to-head exists") == 1
 
 
 @pytest.mark.parametrize("quote", ["The model is broadly happy with the station plan.", "", None, "the station",

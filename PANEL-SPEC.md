@@ -112,7 +112,8 @@ whole sentence from the answer, not the judge's copy. A sentence over 60 words i
 and marked. The model's own `BOTTOM LINE:` is always printed first. A quote that is not found is left
 out and listed in `warnings`.
 
-**What goes where.** Dissent marked `changes_decision` is quoted in the brief. Every other
+**What goes where.** Every answer's closing line is in the brief, in its POV section or, if it is quoted
+as dissent, there instead. Dissent marked `changes_decision` is quoted in the brief. Every other
 disagreement or condition is named in the brief and quoted in the appendix. Every `OBJECTIONS:` line
 is copied to the appendix by code, whatever position the judge gave that answer. An answer counted as
 agreeing that wrote no objections line is named in the brief.
@@ -140,8 +141,8 @@ marked `rejected`. An answer cut off by its token limit is not kept. Save the JS
 again, once every voice has answered.
 
 **What code cannot check.** Whether the judge put an answer in the right group, or fairly summed up a
-POV. What limits the damage: the model's own closing line is printed beside every quoted dissent,
-every disagreement is named in the brief, and the appendix holds every objection and every answer.
+POV. In two live runs on the same 12 answers, the judge filed one model under two different groups. What
+limits the damage: every model's own closing line is in the brief whatever its group, and the appendix holds every objection and every answer.
 If the judge names an answer in its own prose, the brief says to trust the quotes.
 
 **One model.** The brief says agreement is one model repeating itself, and reports where the POVs
