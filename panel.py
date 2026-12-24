@@ -7,6 +7,7 @@ the host-owned ``ctx.llm`` lane, so the plugin never sees keys or tokens.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -126,6 +127,24 @@ def _swapped(slot: dict, result: Any) -> str:
     return pov.swapped(slot, got)
 
 
+def _streamed() -> Any:
+    """Ask Hermes to stream the call made inside this block. Does nothing on a Hermes without the switch.
+
+    A long answer that sends nothing back for about two minutes can be cut off by a provider's
+    gateway (HTTP 524). Hermes streams a call when the thread making it wants progress ticks.
+    """
+    try:
+        from agent.auxiliary_client import aux_progress_hook
+    except ImportError:
+        return contextlib.nullcontext()
+    return aux_progress_hook(lambda: None) if callable(aux_progress_hook) else contextlib.nullcontext()
+
+
+def _call_streamed(call: Any, route: dict, seconds: float) -> Any:
+    with _streamed():
+        return call(route, seconds)
+
+
 def check_shape(seats: Any, lineup: Any) -> None:
     """Refuse a malformed cast before any paid call. Shared by both paths."""
     if not isinstance(seats, list) or not seats or not all(isinstance(s, dict) and s.get("name") for s in seats):
@@ -208,7 +227,7 @@ def ask_host(call: Any, slot: dict, seconds: Any, attempts: list[dict], doomed: 
             break
         try:
             allowed = seconds()
-            result = bounded(lambda r=route, s=allowed: call(r, s), allowed + TIMEOUT_GRACE_SECONDS)
+            result = bounded(lambda r=route, s=allowed: _call_streamed(call, r, s), allowed + TIMEOUT_GRACE_SECONDS)
             swap = _swapped(route, result)
             if not swap:
                 return result, route

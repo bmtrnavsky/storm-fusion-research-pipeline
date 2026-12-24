@@ -6,13 +6,16 @@ Every rule runs through both paths: ``cli`` is run_panel.py against a fake endpo
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import re
 import signal
+import sys
 import threading
 import time
+import types
 import urllib.request
 from types import SimpleNamespace
 
@@ -1229,3 +1232,68 @@ def test_replay_keeps_the_original_and_calls_no_voice(tmp_path, monkeypatch, cap
     again, calls = one(tmp_path, monkeypatch, capsys, spec(), retrieval=True, **dict(argv=("--answers", str(saved))))
     assert kinds(calls) == ["judge"]
     assert again["seat_reports"] == first["seat_reports"]
+
+
+# --- long answers are streamed on Hermes ------------------------------------------------
+
+
+class _HermesHook:
+    """Stands in for Hermes' per-thread streaming switch, agent.auxiliary_client.aux_progress_hook."""
+
+    def __init__(self):
+        self.local = threading.local()
+
+    @contextlib.contextmanager
+    def __call__(self, hook):
+        before = getattr(self.local, "hook", None)
+        self.local.hook = hook
+        try:
+            yield
+        finally:
+            self.local.hook = before
+
+    def on(self):
+        return callable(getattr(self.local, "hook", None))
+
+
+def _with_hermes_hook(monkeypatch, module_attrs):
+    agent = types.ModuleType("agent")
+    client = types.ModuleType("agent.auxiliary_client")
+    for name, value in module_attrs.items():
+        setattr(client, name, value)
+    agent.auxiliary_client = client
+    monkeypatch.setitem(sys.modules, "agent", agent)
+    monkeypatch.setitem(sys.modules, "agent.auxiliary_client", client)
+
+
+def test_every_hermes_call_is_streamed(monkeypatch):
+    """Live: a gateway cut off six answers that sent nothing back for two minutes (HTTP 524)."""
+    hook, seen = _HermesHook(), []
+    _with_hermes_hook(monkeypatch, {"aux_progress_hook": hook})
+
+    def call(route, seconds):
+        seen.append(hook.on())
+        return LLMResult("ok", model="m")
+
+    result, _ = panel.ask_host(call, {"model": "m"}, lambda: 5, [])
+    assert result.text == "ok" and seen == [True]
+    assert not hook.on()  # the switch is off again on our own thread
+
+
+def test_the_retry_is_streamed_too(monkeypatch):
+    hook, seen = _HermesHook(), []
+    _with_hermes_hook(monkeypatch, {"aux_progress_hook": hook})
+
+    def call(route, seconds):
+        seen.append(hook.on())
+        return LLMResult("ok", model="other" if len(seen) == 1 else "m")
+
+    panel.ask_host(call, {"model": "m"}, lambda: 5, [])
+    assert seen == [True, True]
+
+
+@pytest.mark.parametrize("attrs", [{}, {"aux_progress_hook": None}])
+def test_a_hermes_without_the_switch_still_answers(monkeypatch, attrs):
+    _with_hermes_hook(monkeypatch, attrs)
+    result, _ = panel.ask_host(lambda r, s: LLMResult("ok", model="m"), {"model": "m"}, lambda: 5, [])
+    assert result.text == "ok"

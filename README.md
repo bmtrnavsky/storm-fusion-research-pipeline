@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-730%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-734%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -199,6 +199,10 @@ names no model is refused too. `run_panel.py` compares the name your endpoint re
 model's answer stops the run, unless you accept its name with `--accept-model ASKED=ANSWERED`. For the
 judge, and for an endpoint that names no model, it warns instead.
 
+Some gateways cut off an answer that sends nothing back for about two minutes. The Hermes tool streams
+its calls to avoid that. `run_panel.py` does not stream yet, so use the Hermes tool for slow models behind
+such a gateway.
+
 A quote in a model's answer that is not in its source no longer stops the run by itself. Code
 takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source
 still stops the run.
@@ -349,7 +353,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (730 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (734 passed)._
 
 ## Built by
 

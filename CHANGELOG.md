@@ -43,6 +43,9 @@ files, tool arguments and result fields from 0.6 still work.
 - Hermes may fall back to another model on an error. That answer is now thrown away. Slots can list
   `backups`, the same model through other providers. With none, a stalled or swapped call is tried once
   more, then the run stops.
+- Long answers are streamed on Hermes. In a live 12 x 4 run, a provider's gateway cut off six answers
+  that had sent nothing back for about two minutes (HTTP 524). `run_panel.py` does not stream yet, so a
+  gateway like that can still cut off its long answers.
 - Answers run side by side. `max_parallel` sets the limit (default 6, or a quarter of the answers when
   that is more, up to 16).
 - Changed: a quote in a seat answer that is not in its source used to stop the run. Code now takes the
