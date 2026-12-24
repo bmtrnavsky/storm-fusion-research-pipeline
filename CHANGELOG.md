@@ -34,7 +34,7 @@ result fields from 0.6 still work.
 - Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
   after paying for the calls. Its reference models are now voices, and their answers are saved.
 - Fixed: Hermes gives a plugin call 30 seconds by default, too short for reasoning models. The
-  tool now asks for 240 (`timeout` changes it).
+  tool now asks for 300 (`timeout` changes it).
 - Hermes may fall back to another model on an error. That answer is now thrown away. Slots can
   list `backups`, the same model through other providers. If none works, the run stops.
 - Calls run side by side: all answers, then all merges, then the judge. `max_parallel` and

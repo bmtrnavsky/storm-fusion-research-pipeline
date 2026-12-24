@@ -864,7 +864,7 @@ class HostLLM:
 def test_hermes_calls_ask_for_a_long_enough_timeout():
     llm = HostLLM()
     assert json.loads(panel.make_panel_handler(FakeCtx(llm))(spec()))["success"]
-    assert llm.timeouts == [panel.CALL_TIMEOUT_SECONDS] * 4 and panel.CALL_TIMEOUT_SECONDS >= 240
+    assert llm.timeouts == [panel.CALL_TIMEOUT_SECONDS] * 4 and panel.CALL_TIMEOUT_SECONDS >= 300
     llm = HostLLM()
     panel.make_panel_handler(FakeCtx(llm))(spec(timeout=45))
     assert set(llm.timeouts) == {45}
@@ -1014,7 +1014,7 @@ def test_a_failure_does_not_start_the_calls_still_waiting():
 
 
 BAD_QUOTE = (
-    'It "doubles output" today [S1]. I would call it "a rebuild" instead.\n'
+    'I would call it "a rebuild" instead. It "doubles output" today [S1].\n'
     'BOTTOM LINE: Do not add it.\nOBJECTIONS: The "safe" floor rating fails at 1350, above the 1200 limit.'
 )
 
@@ -1036,8 +1036,8 @@ def test_a_bad_quote_is_flagged_by_code_and_no_word_changes(go):
     assert report["original"] == BAD_QUOTE and bare(report["findings"]) == bare(BAD_QUOTE)
     # Pinned on a source it is not in: tagged. The voice's own phrase: only unquoted.
     assert "It doubles output (unverified) today [S1]." in report["findings"]
-    assert "call it a rebuild instead" in report["findings"]
-    assert report["failed_quotes"] == ["doubles output", "a rebuild", "safe"]
+    assert "call it a rebuild instead." in report["findings"]
+    assert report["failed_quotes"] == ["a rebuild", "doubles output", "safe"]
     assert "doubles output (unverified)" in calls[2]["prompt"]
     assert "3 quotes did not match a source" in res["report"]
 

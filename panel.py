@@ -35,7 +35,7 @@ MIN_JUDGE_MAX_TOKENS = 512
 # Hermes gives a plugin call 30 seconds unless it asks for more. Reasoning models need longer,
 # and a stalled call has to give way to a backup provider. The grace lets the host's own error
 # arrive first.
-CALL_TIMEOUT_SECONDS = 240
+CALL_TIMEOUT_SECONDS = 300
 TIMEOUT_GRACE_SECONDS = 10
 
 
@@ -469,7 +469,7 @@ PANEL_TOOL_SCHEMA = {
             },
             "timeout": {
                 "type": "number",
-                "description": "Seconds allowed for each model call (default 240).",
+                "description": "Seconds allowed for each model call (default 300).",
             },
             "max_parallel": {
                 "type": "integer",

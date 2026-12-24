@@ -135,7 +135,7 @@ the old format, the run is accepted and the report says POV disagreement was not
 
 **Swapped models.** Hermes can answer with a fallback model after an error. That answer is thrown
 away. A slot, the merge and the judge can each list `backups`: the same model through other
-providers, tried in order when a call fails, stalls past `timeout` (240 seconds), or comes back
+providers, tried in order when a call fails, stalls past `timeout` (300 seconds), or comes back
 from a different model. If every route fails the run stops with `model_swapped`,
 `call_timeout` or `model_unavailable`. A date stamp after the same name is not a swap. Outside
 engines are exempt, because they choose their own models. `run_panel.py` calls your endpoint
