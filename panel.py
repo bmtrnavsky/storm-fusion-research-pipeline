@@ -145,13 +145,13 @@ def parse_panel_json(text: str) -> dict | None:
 
 
 def _repeats_a_key(text: str) -> bool:
-    """True when the first JSON object in the text repeats a key, prose before it or not."""
+    """True when any JSON object in the text repeats a key, whatever surrounds it."""
     decoder = json.JSONDecoder(object_pairs_hook=_unique)
     start = text.find("{")
     while start != -1:
         try:
-            decoder.raw_decode(text, start)
-            return False
+            _, end = decoder.raw_decode(text, start)
+            start = text.find("{", end)
         except _RepeatedKey:
             return True
         except json.JSONDecodeError:
@@ -214,7 +214,9 @@ def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources
     if pages is None or parsed is None or not parsed or pov.is_legacy_verdict(parsed, pages):
         panel = validate_judge_panel(parsed, text)
         if sources:
-            problems = verify_citations(panel.get("synthesis", ""), sources, require_citation=False)
+            shown = [panel["synthesis"], *pov.verdict_items(panel.get("unresolved")),
+                     *pov.verdict_items(panel.get("contradictions"))]
+            problems = [p for text in shown for p in verify_citations(text, sources, require_citation=False)]
             if problems:
                 raise CitationError("judge synthesis: " + "; ".join(problems))
         return panel

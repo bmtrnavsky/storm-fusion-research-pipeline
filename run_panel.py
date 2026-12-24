@@ -770,8 +770,6 @@ def main(argv=None):
 
     def record(pov_id, seat, answer, **extra):
         text, model, tokens, _ = answer
-        if not text.strip():
-            raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
         reports.append({
             "seat": seat["name"],
             "model": model,
@@ -781,6 +779,9 @@ def main(argv=None):
             **extra,
         })
         usage.append({"seat": seat["name"], "model": model, "tokens": tokens})
+        if not text.strip():
+            reports[-1]["rejected"] = "empty answer"
+            raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
         if grounded is not None:
             try:
                 require_clean(text, all_sources, seat=seat["name"])

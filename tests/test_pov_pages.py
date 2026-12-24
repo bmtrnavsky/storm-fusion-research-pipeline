@@ -806,3 +806,31 @@ def test_contradictions_are_shown(go, valid_panel):
                        (spec(), verdict(contradictions=clash))):
         res, _ = go(sp, judged=judged)
         assert "Payback in one season" in res["report"] and "high" in res["report"]
+
+
+# --- third review pass --------------------------------------------------------------------
+
+
+def test_inner_answers_survive_an_empty_slot_merge(tmp_path, monkeypatch, capsys):
+    res, _ = one(tmp_path, monkeypatch, capsys, spec(lineup=[MOA], pov_pages=False),
+                 voices={"ref-1": "ONE", "ref-2": "TWO", "agg": ""})
+    assert res["code"] == "empty_seat_report"
+    assert [a["findings"] for a in res["seat_reports"][0]["inner_answers"]] == ["ONE", "TWO"]
+
+
+def test_unclosed_tag_at_the_start_of_a_line_is_escaped(go):
+    res, _ = go(spec(), judged=verdict(recommendation="<style"))
+    assert "\n<style" not in res["report"] and "&lt;style" in res["report"]
+
+
+@pytest.mark.parametrize("extra", [{"unresolved": ["https://fabricated.example.test/z"]},
+                                   {"contradictions": [{"claim": "Doubles output [S9]"}]}])
+def test_old_format_verdict_lists_are_citation_checked(go, valid_panel, extra):
+    for sp in (spec(pov_pages=False), spec(("model-a",))):
+        res, _ = go(sp, judged=dict(valid_panel, **extra), retrieval=True)
+        assert res["code"] == "citation_mismatch"
+
+
+def test_repeated_key_is_seen_behind_another_object():
+    text = "Schema: {}\n" + json.dumps(page())[:-1] + ', "dissent": []}'
+    assert panel._parsed(LLMResult(text=text, parsed=page())) is None

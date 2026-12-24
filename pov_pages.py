@@ -578,7 +578,7 @@ def build_page(parsed, pov: str, seat: dict, reports: list[dict], kind: str, sou
     }
 
 
-def _items(value) -> list[str]:
+def verdict_items(value) -> list[str]:
     """The judge's free-form lists as lines of text, whatever type the model sent."""
     lines = []
     for item in value if isinstance(value, list) else [value]:
@@ -639,7 +639,7 @@ def build_verdict(parsed, pages: list[dict], kind: str, sources=None, table: dic
     _check_citations(
         [recommendation, *checked, _line(parsed.get("synthesis")), *(p["reason"] for p in positions.values()),
          *(d[k] for d in added for k in ("instead", "why")),
-         *_items(parsed.get("unresolved")), *_items(parsed.get("contradictions"))],
+         *verdict_items(parsed.get("unresolved")), *verdict_items(parsed.get("contradictions"))],
         sources, where, require=False,
     )
     seat_of = {p["pov"]: p["seat"] for p in pages}
@@ -753,7 +753,7 @@ def _quoted_answers(pages: list[dict], reports: list[dict]) -> list[str]:
 
 def _no_markup(text: str) -> str:
     """Model text cannot open a comment, a tag or a code fence that hides what follows."""
-    text = re.sub(r"<(?=[!/?]|[a-zA-Z][^<\n]*>)", "&lt;", text)
+    text = re.sub(r"<(?=[!/?]|[a-zA-Z][^<\n]*>)|^<(?=[a-zA-Z])", "&lt;", text, flags=re.M)
     return text.replace("```", "\'\'\'").replace("~~~", "---")
 
 
@@ -789,7 +789,7 @@ def render_report(topic: str, panel: dict, pages: list[dict] | None, kind: str, 
             out += ["", "Dissent: " + (", ".join(d["id"] for d in p["dissent"]) or "none listed"), ""]
         out += ["## Judge's synthesis", "", _line(panel.get("synthesis")), ""]
     for key, heading in (("contradictions", "Contradictions"), ("unresolved", "Unresolved")):
-        lines = _items(panel.get(key))
+        lines = verdict_items(panel.get(key))
         if lines:
             out += [f"## {heading}", "", *(f"- {line}" for line in lines), ""]
     if merge_note:
