@@ -1,0 +1,565 @@
+"""POV pages: no objection may disappear before the human reads the final report.
+
+Every rule runs through both paths: ``cli`` is run_panel.py against a fake endpoint,
+``hermes`` is the storm_run_panel handler against a fake ``ctx.llm`` lane.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import urllib.request
+
+import pytest
+from helpers import FakeCtx, LLMResult, RecordingOpener
+from retrieval import Source
+
+import panel
+import run_panel
+
+PATHS = ("cli", "hermes")
+SOURCES = [
+    Source(title="Throughput study", url="https://ops.example.test/t", snippet="pack rate rose 12 percent"),
+    Source(title="Ergo", url="https://safety.example.test/e", snippet="reach limits"),
+]
+WHY = "The dock door is the bottleneck, so a second station only moves the queue."
+
+
+def spec(models=("model-a", "model-b"), **extra):
+    return {
+        "topic": "Add a second packing station?",
+        "seats": [{"name": "associate", "brief": "You pack boxes."}],
+        "lineup": [{"model": m} for m in models],
+        "judge": {"model": "judge-model"},
+        **extra,
+    }
+
+
+def page(**over):
+    base = {
+        "positions": [
+            {"voice": "Voice A", "stance": "agreed", "reason": "Capacity is short."},
+            {"voice": "Voice B", "stance": "disagreed", "reason": "Wrong constraint."},
+        ],
+        "recommendation": "Add the station.",
+        "pros": [{"point": "More capacity", "source": ""}],
+        "cons": [{"point": "Costs floor space", "source": ""}],
+        "dissent": [{"voice": "Voice B", "instead": "Fix the dock door first.", "why": WHY}],
+    }
+    base.update(over)
+    return base
+
+
+def verdict(**over):
+    base = {
+        "positions": [{"pov": "P1", "stance": "agreed", "reason": "Same call."}],
+        "recommendation": "Add the station after a dock check.",
+        "pros": [{"point": "Capacity", "source": ""}],
+        "cons": [{"point": "Space", "source": ""}],
+        "carried_dissent": ["P1-B1"],
+        "pov_dissent": [],
+        "synthesis": "Most voices back the station.",
+    }
+    base.update(over)
+    return base
+
+
+class Retriever:
+    def search(self, query, top_k=5):
+        return SOURCES[:top_k]
+
+
+def run(path, tmp_path, monkeypatch, capsys, sp, *, voices=None, pages=None, judged=None,
+        retrieval=False, argv=()):
+    """Run one path. ``voices`` maps model -> text; ``pages`` is one page or a list."""
+    voices = voices or {}
+    page_list = pages if isinstance(pages, list) else [pages if pages is not None else page()]
+    judged = verdict() if judged is None else judged
+    calls = []
+
+    def reply(kind, model, prompt):
+        calls.append({"kind": kind, "model": model, "prompt": prompt})
+        if kind == "voice":
+            return voices.get(model, "Answer from the seat [S1]." if retrieval else "Answer from the seat.")
+        if kind == "merge":
+            n = sum(c["kind"] == "merge" for c in calls)
+            return page_list[min(n, len(page_list)) - 1]
+        return judged
+
+    def classify(prompt):
+        if "merging" in prompt[:200]:
+            return "merge"
+        return "judge" if "panel judge" in prompt[:200] else "voice"
+
+    if path == "cli":
+        def factory(body):
+            prompt = body["messages"][0]["content"]
+            out = reply(classify(prompt), body["model"], prompt)
+            return {"choices": [{"message": {"content": out if isinstance(out, str) else json.dumps(out)},
+                                 "finish_reason": "stop"}], "usage": {"total_tokens": 7}}
+
+        opener = RecordingOpener(factory)
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: opener)
+        monkeypatch.setattr(run_panel, "make_retriever", lambda **k: Retriever())
+        f = tmp_path / "panel.json"
+        f.write_text(json.dumps(sp), encoding="utf-8")
+        code = run_panel.main([str(f), "--base-url", "https://api.example.test",
+                               "--retrieval", "on" if retrieval else "off", *argv])
+        res = json.loads(capsys.readouterr().out)
+        assert (code == 0) is res["success"]
+        return res, calls
+
+    class LLM:
+        def complete(self, messages, **kw):
+            return LLMResult(text=reply("voice", kw.get("model"), messages[0]["content"]),
+                             model=kw.get("model") or "active")
+
+        def complete_structured(self, **kw):
+            prompt = kw["instructions"]
+            out = reply(classify(prompt), kw.get("model"), prompt)
+            if isinstance(out, str):
+                return LLMResult(text=out, parsed=None, model=kw.get("model"))
+            return LLMResult(text=json.dumps(out), parsed=copy.deepcopy(out), model=kw.get("model"))
+
+    args = dict(sp)
+    if retrieval:
+        args["retriever"] = Retriever()
+    return json.loads(panel.make_panel_handler(FakeCtx(LLM()))(args)), calls
+
+
+@pytest.fixture(params=PATHS)
+def go(request, tmp_path, monkeypatch, capsys):
+    def _go(sp, **kw):
+        return run(request.param, tmp_path, monkeypatch, capsys, sp, **kw)
+
+    _go.path = request.param
+    return _go
+
+
+def kinds(calls):
+    return [c["kind"] for c in calls]
+
+
+# --- 1. one merge call per POV when more than one model answers ---------------------
+
+
+def test_one_merge_call_per_multi_voice_pov(go):
+    sp = spec()
+    sp["seats"].append({"name": "supervisor", "brief": "You own the plan."})
+    judged = verdict(
+        positions=[{"pov": "P1", "stance": "agreed", "reason": "x"},
+                   {"pov": "P2", "stance": "agreed", "reason": "y"}],
+        carried_dissent=["P1-B1", "P2-B1"],
+    )
+    res, calls = go(sp, judged=judged)
+    assert res["success"], res
+    assert kinds(calls) == ["voice", "voice", "merge"] * 2 + ["judge"]
+    assert [p["pov"] for p in res["pov_pages"]] == ["P1", "P2"]
+
+
+# --- 2. anonymous voices, mapped back by code ----------------------------------------
+
+
+def test_merge_and_judge_never_see_model_names(go):
+    res, calls = go(spec(), voices={"model-a": "As model-a I say yes.", "model-b": "Fix the door."})
+    assert res["success"], res
+    for call in calls:
+        if call["kind"] in ("merge", "judge"):
+            assert "Voice A" in call["prompt"] and "Voice B" in call["prompt"]
+            assert "model-a" not in call["prompt"] and "model-b" not in call["prompt"]
+    models = [p["model"] for p in res["pov_pages"][0]["positions"]]
+    assert [m.split("/")[-1] for m in models] == ["model-a", "model-b"]
+    assert res["panel"]["dissent"][0]["model"].endswith("model-b")
+
+
+def test_a_model_the_question_is_about_is_not_blanked(go):
+    sp = spec(topic="Should we move from model-a to something else?")
+    _, calls = go(sp, voices={"model-a": "Leave model-a now.", "model-b": "Stay."})
+    merge = next(c for c in calls if c["kind"] == "merge")
+    assert "Leave model-a now." in merge["prompt"]
+
+
+def test_same_model_twice_is_two_voices(go):
+    res, _ = go(spec(("model-a", "model-a")))
+    assert res["success"], res
+    positions = res["pov_pages"][0]["positions"]
+    assert [p["voice"] for p in positions] == ["Voice A", "Voice B"]
+    assert [p["model"].split("/")[-1] for p in positions] == ["model-a", "model-a"]
+    assert [r["voice"] for r in res["seat_reports"]] == ["Voice A", "Voice B"]
+
+
+# --- 3. page shape and order ----------------------------------------------------------
+
+
+def test_page_fields_in_order_with_ids_and_unverified_marks(go):
+    res, calls = go(spec())
+    pg = res["pov_pages"][0]
+    order = [k for k in pg if k in ("positions", "recommendation", "pros", "cons", "dissent")]
+    assert order == ["positions", "recommendation", "pros", "cons", "dissent"]
+    assert pg["pros"][0]["source"] == "unverified"
+    assert pg["dissent"][0]["id"] == "P1-B1"
+    assert pg["dissent"][0]["why"] == WHY
+    prompt = next(c for c in calls if c["kind"] == "merge")["prompt"]
+    for rule in ("Do not soften", "rebut", "who was right"):
+        assert rule in prompt
+
+
+def test_unsourced_claim_cannot_pass_as_sourced(go):
+    pg = page(pros=[{"point": "More capacity", "source": "industry report"}])
+    res, _ = go(spec(), pages=pg)
+    assert res["pov_pages"][0]["pros"][0]["source"] == "unverified"
+
+
+# --- 4. research questions ------------------------------------------------------------
+
+
+def test_research_question_uses_findings_and_weak_spots(go):
+    def swap(d):
+        d = dict(d)
+        d["findings"], d["weak_spots"] = d.pop("pros"), d.pop("cons")
+        return d
+
+    res, calls = go(spec(question_type="research"), pages=swap(page()), judged=swap(verdict()))
+    assert res["success"], res
+    assert "findings" in res["pov_pages"][0] and "pros" not in res["pov_pages"][0]
+    assert "weak_spots" in res["panel"]
+    assert "Weak spots" in res["report"] and "Cons" not in res["report"]
+    assert "weak_spots" in next(c for c in calls if c["kind"] == "judge")["prompt"]
+
+
+def test_unknown_question_type_is_refused(go):
+    res, calls = go(spec(question_type="vibes"))
+    assert not res["success"] and res["code"] == "bad_arguments" and not calls
+
+
+# --- 5. the judge ---------------------------------------------------------------------
+
+
+def test_judge_reads_pages_and_original_dissent_survives_verbatim(go):
+    res, calls = go(spec(), voices={"model-a": "RAWTEXT-A", "model-b": "RAWTEXT-B"})
+    prompt = calls[-1]["prompt"]
+    assert WHY in prompt and "P1-B1" in prompt
+    assert "RAWTEXT-A" not in prompt
+    entry = res["panel"]["dissent"][0]
+    assert (entry["id"], entry["instead"], entry["why"]) == ("P1-B1", "Fix the dock door first.", WHY)
+
+
+def test_judge_adds_a_pov_that_disagrees_with_it(go):
+    judged = verdict(
+        positions=[{"pov": "P1", "stance": "disagreed", "reason": "Different call."}],
+        pov_dissent=[{"pov": "P1", "instead": "Wait a season.", "why": "Demand is unproven."}],
+    )
+    res, _ = go(spec(), judged=judged)
+    assert res["success"], res
+    assert [d["id"] for d in res["panel"]["dissent"]] == ["P1-B1", "P1-POV1"]
+    assert "Demand is unproven." in res["report"]
+
+
+# --- 6. display order -----------------------------------------------------------------
+
+
+def test_report_reads_recommendation_then_pros_cons_then_dissent(go):
+    res, _ = go(spec())
+    text = res["report"]
+    marks = ["## Recommendation", "## Pros", "## Cons", "## Dissent"]
+    spots = [text.index(m) for m in marks]
+    assert spots == sorted(spots)
+    assert WHY in text and "P1-B1" in text and "model-b" in text
+    assert list(res).index("report") < list(res).index("panel")
+
+
+# --- 7. every raw answer --------------------------------------------------------------
+
+
+MOA = {"moa": {"reference_models": [{"model": "ref-1"}, {"model": "ref-2"}],
+               "aggregator": {"model": "agg"}}}
+
+
+def one(tmp_path, monkeypatch, capsys, sp, **kw):
+    return run("cli", tmp_path, monkeypatch, capsys, sp, **kw)
+
+
+def test_inner_answers_become_voices(tmp_path, monkeypatch, capsys):
+    res, calls = one(tmp_path, monkeypatch, capsys, spec(lineup=[MOA]),
+                     voices={"ref-1": "INNER ONE", "ref-2": "INNER TWO"})
+    assert res["success"], res
+    assert [r["findings"] for r in res["seat_reports"]] == ["INNER ONE", "INNER TWO"]
+    assert [c["model"] for c in calls] == ["ref-1", "ref-2", "agg", "judge-model"]
+
+
+def test_inner_answers_saved_with_pages_off(tmp_path, monkeypatch, capsys):
+    legacy = {"seat_reports": [{"seat": "associate", "model": "m", "findings": "f"}], "synthesis": "ok"}
+    res, _ = one(tmp_path, monkeypatch, capsys, spec(lineup=[MOA], pov_pages=False), judged=legacy,
+                 voices={"ref-1": "INNER ONE", "ref-2": "INNER TWO", "agg": "MERGED"})
+    assert res["success"], res
+    (report,) = res["seat_reports"]
+    assert report["findings"] == "MERGED"
+    assert [a["findings"] for a in report["inner_answers"]] == ["INNER ONE", "INNER TWO"]
+
+
+def test_paid_answers_and_pages_survive_a_stopped_run(go):
+    res, _ = go(spec(), judged=verdict(carried_dissent=[]))
+    assert not res["success"]
+    assert len(res["seat_reports"]) == 2 and len(res["pov_pages"]) == 1
+
+
+# --- 8. one model ---------------------------------------------------------------------
+
+
+def test_single_model_pov_says_no_dissent_possible(go):
+    judged = verdict(carried_dissent=[])
+    res, calls = go(spec(("model-a",)), judged=judged)
+    assert res["success"], res
+    assert kinds(calls) == ["voice", "judge"]
+    assert "one model, no dissent possible." in res["report"]
+    assert "agreed" not in res["report"].split("## Dissent")[1].split("##")[0]
+    assert res["pov_pages"][0]["note"] == "one model, no dissent possible."
+
+
+def test_legacy_judge_on_single_model_run_is_accepted_but_flagged(go, valid_panel):
+    res, _ = go(spec(("model-a",)), judged=valid_panel)
+    assert res["success"], res
+    assert res["panel"] == valid_panel
+    assert "not checked" in res["report"]
+
+
+# --- 9. outside engines ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("slot", [
+    {"provider": "moa", "model": "my-preset"},
+    {"provider": "openrouter", "model": "openrouter/fusion"},
+    {"model": "openrouter/fusion-flash:free"},
+    {"model": "custom-blend", "engine": True},
+])
+def test_outside_engine_is_one_labeled_voice(go, slot):
+    judged = verdict(carried_dissent=[])
+    res, calls = go(spec(lineup=[slot]), judged=judged)
+    assert res["success"], res
+    assert "merge" not in kinds(calls)
+    assert "inner dissent is not visible" in res["report"]
+    assert "one model, no dissent possible" not in res["report"]
+    assert res["seat_reports"][0]["engine"] is True
+
+
+def test_engine_beside_a_model_is_labeled_in_the_page(go):
+    res, calls = go(spec(lineup=[{"model": "model-a"}, {"model": "openrouter/fusion"}]))
+    assert kinds(calls) == ["voice", "voice", "merge", "judge"]
+    assert res["pov_pages"][0]["positions"][1]["engine"] is True
+    assert "inner dissent is not visible" in res["report"]
+
+
+# --- 10. settings ---------------------------------------------------------------------
+
+
+OLD_JUDGE_SHA = "615abca7232a9bdeb1008eb770b12a6aec50d953c5ca77b43c262f684db1a999"
+
+
+def test_pages_off_uses_the_old_judge_prompt_unchanged(go, valid_panel):
+    res, calls = go(spec(pov_pages=False), judged=valid_panel)
+    assert res["success"], res
+    assert kinds(calls) == ["voice", "voice", "judge"]
+    assert "pov_pages" not in res
+    assert res["panel"] == valid_panel
+    assert "POV pages are off" in res["report"]
+    fixed = [{"seat": "s", "model": "m", "findings": "f"}]
+    old = panel._judge_prompt("t", fixed) + panel._judge_prompt("t", fixed, SOURCES)
+    assert hashlib.sha256(old.encode()).hexdigest() == OLD_JUDGE_SHA
+
+
+def test_non_boolean_setting_is_refused(go):
+    res, calls = go(spec(pov_pages="false"))
+    assert not res["success"] and res["code"] == "bad_arguments" and not calls
+
+
+def test_user_picks_the_merge_model(go):
+    res, calls = go(spec(merge={"model": "merge-model"}))
+    assert [c["model"] for c in calls if c["kind"] == "merge"] == ["merge-model"]
+    assert res["merge"]["chosen_by"] == "you"
+
+
+def test_no_merge_model_falls_back_to_the_judge_and_says_so(go):
+    res, calls = go(spec())
+    assert [c["model"] for c in calls if c["kind"] == "merge"] == ["judge-model"]
+    assert "No merge model was set" in res["merge"]["note"]
+    assert "No merge model was set" in res["report"]
+
+
+def test_cli_flags_and_merge_endpoint_protection(tmp_path, monkeypatch, capsys, valid_panel):
+    _, calls = one(tmp_path, monkeypatch, capsys, spec(), argv=("--merge-model", "picked"))
+    assert [c["model"] for c in calls if c["kind"] == "merge"] == ["picked"]
+    _, calls = one(tmp_path, monkeypatch, capsys, spec(), judged=valid_panel, argv=("--no-pov-pages",))
+    assert "merge" not in kinds(calls)
+    res, calls = one(tmp_path, monkeypatch, capsys,
+                     spec(merge={"model": "m", "base_url": "https://evil.example.test"}))
+    assert not res["success"] and not calls and "slot endpoints are disabled" in res["error"]
+
+
+# --- 11. dry run ----------------------------------------------------------------------
+
+
+def dry(tmp_path, capsys, sp, *argv):
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps(sp), encoding="utf-8")
+    assert run_panel.main([str(f), "--dry-run", *argv]) == 0
+    return capsys.readouterr().out
+
+
+def test_dry_run_counts_merge_calls(tmp_path, capsys):
+    sp = spec()
+    sp["seats"].append({"name": "supervisor", "brief": "b"})
+    out = dry(tmp_path, capsys, sp)
+    assert "Total calls: 7 = 4 voice answers + 2 POV merges + 1 judge" in out
+    assert out.count("[POV merge]") == 2
+    assert "No merge model was set" in out
+    assert "Total calls: 5 = 4 voice answers + 0 POV merges + 1 judge" in dry(
+        tmp_path, capsys, sp, "--no-pov-pages")
+
+
+def test_dry_run_total_matches_the_calls_a_run_makes(tmp_path, monkeypatch, capsys):
+    for sp in (spec(), spec(lineup=[MOA]), spec(("model-a",))):
+        out = dry(tmp_path, capsys, sp)
+        total = int(out.split("Total calls: ")[1].split()[0])
+        judged = verdict() if len(sp["lineup"]) > 1 or "moa" in sp["lineup"][0] else verdict(carried_dissent=[])
+        res, calls = one(tmp_path, monkeypatch, capsys, sp, judged=judged)
+        assert res["success"] and len(calls) == total
+
+
+# --- stop the run ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("pg", "code"), [
+    (page(positions=page()["positions"][:1]), "missing_voice"),
+    (page(positions=page()["positions"] + [{"voice": "Voice C", "stance": "agreed", "reason": "x"}]), "unknown_voice"),
+    (page(positions=page()["positions"] + [{"voice": "Voice B", "stance": "agreed", "reason": "x"}]), "duplicate_voice"),
+    (page(dissent=[]), "missing_dissent"),
+    (page(dissent=[{"voice": "Voice A", "instead": "x y", "why": "z w"}]), "missing_dissent"),
+    (page(dissent=page()["dissent"] + [{"voice": "Voice Z", "instead": "x", "why": "y"}]), "unknown_voice"),
+    (page(dissent=[{"voice": "Voice B", "instead": "Fix the door", "why": " "}]), "empty_dissent"),
+    (page(dissent=[{"voice": "Voice B", "instead": "Fix the door", "why": "N/A"}]), "empty_dissent"),
+    (page(positions=[page()["positions"][0], {"voice": "Voice B", "stance": "mostly", "reason": "x"}]), "invalid_page"),
+    (page(recommendation=""), "invalid_page"),
+    ("prose, not a page", "invalid_page"),
+])
+def test_bad_page_stops_the_run_before_the_judge(go, pg, code):
+    res, calls = go(spec(), pages=pg)
+    assert res["success"] is False and res["code"] == code, res
+    assert "judge" not in kinds(calls)
+    assert "panel" not in res
+
+
+@pytest.mark.parametrize(("over", "code"), [
+    ({"carried_dissent": []}, "dropped_dissent"),
+    ({"carried_dissent": ["P1-B1", "P9-Z1"]}, "unknown_dissent"),
+    ({"positions": []}, "missing_pov"),
+    ({"positions": [{"pov": "P7", "stance": "agreed", "reason": "x"}]}, "unknown_pov"),
+    ({"positions": [{"pov": "P1", "stance": "disagreed", "reason": "x"}]}, "missing_dissent"),
+])
+def test_bad_verdict_stops_the_run(go, over, code):
+    res, _ = go(spec(), judged=verdict(**over))
+    assert res["success"] is False and res["code"] == code, res
+    assert "panel" not in res
+
+
+def test_legacy_judge_reply_cannot_skip_the_dissent_check(go, valid_panel):
+    res, _ = go(spec(), judged=valid_panel)
+    assert res["success"] is False
+
+
+CITED = dict(
+    pros=[{"point": "Pack rate rose", "source": "[S1]"}],
+    cons=[{"point": "Reach limits", "source": "[S2]"}],
+)
+
+
+def test_clean_cited_page_passes(go):
+    res, _ = go(spec(), pages=page(**CITED), judged=verdict(**CITED), retrieval=True)
+    assert res["success"], res
+    assert res["pov_pages"][0]["pros"][0]["source"] == "[S1]"
+
+
+@pytest.mark.parametrize("bad", [
+    {"pros": [{"point": "Doubles output", "source": "[S9]"}]},
+    {"recommendation": "Add it, see https://invented.example.test/x."},
+    {"dissent": [{"voice": "Voice B", "instead": "Wait", "why": 'The study says "output fell by half" [S1].'}]},
+])
+def test_page_failing_citation_or_quote_check_stops_the_run(go, bad):
+    res, calls = go(spec(), pages=page(**{**CITED, **bad}), retrieval=True)
+    assert res["success"] is False and res["code"] == "citation_mismatch", res
+    assert "judge" not in kinds(calls)
+
+
+def test_judge_fields_are_citation_checked_too(go):
+    judged = verdict(**{**CITED, "cons": [{"point": "Space", "source": "[S9]"}]})
+    res, _ = go(spec(), pages=page(**CITED), judged=judged, retrieval=True)
+    assert res["success"] is False and res["code"] == "citation_mismatch"
+
+
+# --- the merge model gets it wrong: code still shows the objection --------------------
+
+
+OBJECTING = ("Long answer.\n**BOTTOM LINE:** Do not add it.\n"
+             "**OBJECTIONS:** The floor load rating fails at two stations.\nI will not sign that.")
+
+
+def test_voices_are_asked_to_state_their_own_objections(go):
+    _, calls = go(spec())
+    assert "OBJECTIONS:" in calls[0]["prompt"]
+
+
+def test_objection_the_merge_missed_is_added_by_code(go):
+    """The merge marks everyone agreed. The voice's own words still reach the report."""
+    pg = page(positions=[{"voice": v, "stance": "agreed", "reason": "Same."} for v in ("Voice A", "Voice B")],
+              dissent=[])
+    res, calls = go(spec(), pages=pg, voices={"model-b": OBJECTING})
+    assert res["success"], res
+    (entry,) = res["pov_pages"][0]["dissent"]
+    assert entry["id"] == "P1-B1" and entry["added_by"] == "code"
+    assert "floor load rating fails" in calls[-1]["prompt"]
+    assert "The floor load rating fails at two stations. I will not sign that." in res["report"]
+    # ... and the judge has to carry it like any other dissent.
+    res, _ = go(spec(), pages=pg, voices={"model-b": OBJECTING}, judged=verdict(carried_dissent=[]))
+    assert res["code"] == "dropped_dissent"
+
+
+def test_softened_dissent_sits_beside_the_voices_own_words(go):
+    soft = page(dissent=[{"voice": "Voice B", "instead": "Consider options", "why": "Some mild concerns."}])
+    res, _ = go(spec(), pages=soft, voices={"model-b": OBJECTING})
+    assert "floor load rating fails" in res["report"].split("## Dissent")[1].split("\n## ")[0]
+
+
+def test_none_is_not_an_objection_and_a_missing_line_is_flagged(go):
+    pg = page(positions=[{"voice": v, "stance": "agreed", "reason": "Same."} for v in ("Voice A", "Voice B")],
+              dissent=[])
+    res, _ = go(spec(), pages=pg, judged=verdict(carried_dissent=[]),
+                voices={"model-a": "x\nBOTTOM LINE: Add it.\nOBJECTIONS: None."})
+    assert res["success"], res
+    assert res["pov_pages"][0]["dissent"] == []
+    assert "Voice B" in res["report"] and "did not state its objections" in res["report"]
+
+
+# --- replay ---------------------------------------------------------------------------
+
+
+def test_saved_answers_replay_through_both_paths(tmp_path, monkeypatch, capsys, valid_panel):
+    first, _ = one(tmp_path, monkeypatch, capsys, spec(), voices={"model-a": "ONE", "model-b": "TWO"})
+    saved = tmp_path / "saved.json"
+    saved.write_text(json.dumps(first), encoding="utf-8")
+    argv = ("--answers", str(saved))
+    new, calls = one(tmp_path, monkeypatch, capsys, spec(), argv=argv)
+    assert kinds(calls) == ["merge", "judge"]
+    assert [r["findings"] for r in new["seat_reports"]] == ["ONE", "TWO"]
+    old, calls = one(tmp_path, monkeypatch, capsys, spec(), judged=valid_panel, argv=(*argv, "--no-pov-pages"))
+    assert kinds(calls) == ["judge"]
+    assert "ONE" in calls[0]["prompt"] and "TWO" in calls[0]["prompt"]
+    out = dry(tmp_path, capsys, spec(), *argv)
+    assert "Total calls: 2 = 0 voice answers + 1 POV merge + 1 judge" in out
+
+
+def test_saved_answers_from_another_cast_are_refused(tmp_path, monkeypatch, capsys):
+    first, _ = one(tmp_path, monkeypatch, capsys, spec())
+    saved = tmp_path / "saved.json"
+    saved.write_text(json.dumps(first), encoding="utf-8")
+    res, calls = one(tmp_path, monkeypatch, capsys, spec(("model-a", "other")), argv=("--answers", str(saved)))
+    assert not res["success"] and res["code"] == "bad_answers_file" and not calls
