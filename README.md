@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-802%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-829%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -82,7 +82,7 @@ Result: the associate flagged flow and layout, the supervisor ran the capacity m
 the judge recommended the station only with handoff fixes after validating peak demand.
 Seats report, judge weighs, you decide.
 
-Turn on retrieval for the same run. Settings are per profile:
+To use a search backend of STORM's own (the command line, or a host with no web tools), set it per profile:
 
 ```bash
 hermes plugins settings storm-fusion-research
@@ -108,7 +108,22 @@ is set. Each seat gets the top `--top-k` sources (default 5), and results are ca
 in this profile's plugin data folder (`plugin-data/.../search-cache`) so a repeated
 query costs one search.
 
-Each seat's query is a search string, not the panel prose: the topic first, then the words
+### Every voice does its own research
+
+A panel is only as diverse as what it reads. On Hermes, each model in each seat picks its own searches, reads
+its own pages with Hermes' `web_search` and `web_extract`, and answers from those alone. It never sees what
+another voice found, and it may not cite it. No setup is needed beyond the web tools you already use in Hermes.
+
+- **Calls:** two per answer (choose searches, then answer) plus one judge. A 3 x 3 panel is 19 calls. A
+  12 x 4 panel is 97. Each voice also makes up to four searches and reads up to five pages, which your search
+  provider may charge for.
+- **Overlap is reported.** The appendix says how many pages only one voice found, and lists what every voice
+  searched for and read.
+- **Facts from you** go in `context`. Every voice gets those, and they do not count as research.
+- `retrieval: false` turns research off. Every claim is then unverified.
+
+`run_panel.py` cannot do this yet. It still runs one search per seat and gives every voice the same list, so
+use the Hermes tool when you want independent research. For the command line, each seat's query is a search string, not the panel prose: the topic first, then the words
 that make that seat distinct, inside a hard character budget (`retrieval.compose_query`).
 
 ## What the verifier enforces
@@ -356,7 +371,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (802 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (829 passed)._
 
 ## Built by
 

@@ -176,6 +176,17 @@ Answers run `max_parallel` at a time (default 6, or a quarter of the answers whe
 16). `timing` in the result has the seconds for retrieval, answers, judge and total. After a failure,
 calls still waiting are not started.
 
+**Independent research.** On Hermes with the brief on, every voice researches for itself before it answers:
+one call to choose two to four searches, then code runs them through `web_search`, reads the top five pages
+through `web_extract`, and shows that voice at most ten sources. Pages share one numbering across the run, so
+`[S7]` is the same page everywhere, but a voice is shown only its own numbers and is refused if it cites
+another. The judge sees the sources the answers cited, in short, and may cite only those. `context` holds the
+human's own facts; it is `[S1]` for everyone and is not counted as research. A voice whose searches all fail
+stops the run before any answer is paid for. A single failed search or page is listed in the appendix.
+`retrieval.overlap` counts the pages found by one voice and by several. A panel makes 2 calls per answer plus
+the judge. There is no option for one shared list. `run_panel.py`, and host code that passes its own
+retriever, still use one.
+
 **Quotes from sources that do not check out.** In a voice's answer, code takes the quote marks off and
 changes no word. A phrase pinned on a source that does not contain it is tagged `(unverified)`, and the
 judge sees that tag. The original is kept in `original`, the phrases in `failed_quotes`, and the

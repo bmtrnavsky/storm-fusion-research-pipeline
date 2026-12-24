@@ -105,7 +105,12 @@ A MoA preset goes in the lineup as `provider: moa` with the preset name as `mode
 is refused, list the preset's reference models as separate slots instead. Lineups may differ
 per seat only by separate tool calls per seat group.
 
-Search stack per seat, in order: your memory or notes recall tool first if you have one (prior
+In mode 3 every voice researches for itself: it picks its own searches and reads its own pages. Never
+collect sources for the panel or hand every voice the same list, because that makes the models agree. Put only
+the human's own facts in `context`. Count two calls per answer plus the judge, and tell the human that count,
+plus up to four searches per answer, before the run.
+
+In modes 1 and 2, search stack per seat, in order: your memory or notes recall tool first if you have one (prior
 thinking, zero cost), then `web_search` and `web_extract` to ground answers, then a knowledge
 base or RAG tool if you have one for cross-domain connections.
 Synthesis-forcing queries ("what does research say about X"), not topic queries.
