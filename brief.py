@@ -180,6 +180,10 @@ def target_words(povs: int, one_model: bool, importance: str = "standard") -> tu
 
 # --- what a voice says about itself -----------------------------------------------------
 
+WEIGH = (
+    "Weigh the pros and the cons as this seat sees them, then make your own call. The call is yours: "
+    "do not aim for a middle position, and do not argue against yourself for its own sake.\n"
+)
 CLOSING_LINES = (
     "\nThen close with exactly these two lines, in your own words:\n"
     "BOTTOM LINE: what you would do and any condition you insist on, in one sentence of at most "

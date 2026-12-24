@@ -181,7 +181,9 @@ one call to choose two to four searches, then code runs them. On Hermes that is 
 `web_extract` for the top five pages. Elsewhere it is the configured search backend, without whole pages. Code shows that voice at most ten sources. Pages share one numbering across the run, so
 `[S7]` is the same page everywhere, but a voice is shown only its own numbers and is refused if it cites
 another. The judge sees the sources the answers cited, in short, and may cite only those. `context` holds the
-human's own facts; it is `[S1]` for everyone and is not counted as research. A voice whose searches all fail
+human's own facts; it is `[S1]` for everyone and is not counted as research. The prompt
+asks each voice for the pros and cons as its seat sees them, then for its own call. It does not tell a voice
+to argue against itself or to aim for the middle. A voice whose searches all fail
 stops the run before any answer is paid for. A single failed search or page is listed in the appendix.
 `retrieval.overlap` counts the pages found by one voice and by several. A panel makes 2 calls per answer plus
 the judge. There is no shared list and no option for one. With one model and no Hermes web tools, code

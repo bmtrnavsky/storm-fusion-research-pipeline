@@ -341,3 +341,12 @@ def test_a_plain_context_without_web_tools_is_unchanged():
     host = LLM(answer=lambda s, m, t: "Fine.\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
     res = json.loads(panel.make_panel_handler(FakeCtx(host))({"topic": "t", "seats": SEATS, "lineup": [{"model": "m-a"}, {"model": "m-b"}], "judge": {"model": "j"}}))
     assert res["success"] and res["retrieval"]["mode"] == "off"
+
+
+def test_a_voice_weighs_both_sides_of_its_own_view_and_makes_its_own_call():
+    host = Host()
+    go(host)
+    for _, _, _, text in host.of("plan"):
+        assert "the pros and the cons as this seat sees them" in text and "against your first" not in text
+    for _, _, _, text in host.of("answer"):
+        assert "then make your own call" in text and "do not aim for a middle position" in text

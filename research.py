@@ -78,8 +78,8 @@ def plan_prompt(topic: str, seat: dict, context: str) -> str:
         f"Seat brief: {seat.get('brief') or ''}\n"
         f"Topic: {topic}\n{told}"
         f"You will have to answer these from this seat's viewpoint:\n{questions}\n\n"
-        f"Choose 2 to {MAX_QUERIES} web searches that would most change or test your answer. Look for what "
-        "this seat would look for, including evidence against your first instinct. Each one is a short "
+        f"Choose 2 to {MAX_QUERIES} web searches that this seat would run to make a good decision. Between them, "
+        "look for the pros and the cons as this seat sees them. Where you look is up to you. Each one is a short "
         "search, under 15 words, and never private details about a person.\n"
         "Reply with only the searches, one per line, each starting with SEARCH:"
     )
