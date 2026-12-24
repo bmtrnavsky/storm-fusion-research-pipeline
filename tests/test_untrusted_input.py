@@ -409,3 +409,21 @@ def test_nothing_the_hermes_tool_returns_carries_hidden_characters():
         "topic": f"t{rlo}", "seats": [{"name": f"s{rlo}", "brief": "b"}], "lineup": [{"model": "m"}], "judge": {"model": "j"},
         "retriever": type("R", (), {"search": lambda self, q, top_k=5: [source]})()})
     assert not json.loads(raw)["success"] and rlo not in raw and "\\u202e" not in raw
+
+
+@pytest.mark.parametrize("text", [
+    "He also owns [s2bianalytics.com] and [s2appliedintelligence.com] [S1].", "Keep [s2bianalytics.com, S1].",
+    "See (s2bianalytics.com) [S1].", "Read [S2bianalytics.com/post] [S1]."])
+def test_a_site_name_that_starts_like_a_marker_is_not_a_citation(text):
+    refs, issues = citations._scan_markers(text)
+    assert refs == {1} and not issues
+
+
+@pytest.mark.parametrize("text", ["Up [S9.com].", "Up [S9, example.com].", "Up [S2bianalytics]."])
+def test_a_made_up_marker_cannot_hide_behind_a_site_name(text):
+    refs, issues = citations._scan_markers(text)
+    assert issues or 9 in refs
+
+
+def test_an_unknown_site_in_brackets_is_still_refused():
+    assert citations.verify_citations("Up [s2invented.example.com/report] [S1].", [SOURCE])

@@ -253,21 +253,31 @@ def _strip_decoration(content: str) -> str:
     return _MARKER_LABEL_RE.sub("", content)
 
 
+def _without_sites(content: str) -> str:
+    """Marker text without site names such as ``s2bianalytics.com``, which only start like a marker.
+
+    ``S9.com`` stays: its first part is a whole marker. A site name is still checked as an address.
+    """
+    return HOST_RE.sub(
+        lambda m: m.group(0) if re.fullmatch(r"[Ss]?\d+", m.group(1).split(".")[0]) else " ", content)
+
+
 def _scan_markers(text: str) -> tuple[set[int], list[str]]:
     """Every citation attempt in ``text``: parsed references and reported defects."""
     refs: set[int] = set()
     issues: list[str] = []
     for match in BRACKET_RE.finditer(text or ""):
-        if not _marker_like(match.group(1)):
+        inside = _without_sites(match.group(1))
+        if not _marker_like(inside):
             continue
         # "produce[s]" is an editor's bracket inside a word. It names no source.
         if match.group(1) == "s" and text[: match.start()][-1:].isalpha():
             continue
-        found, bad = _parse_marker_content(match.group(1))
+        found, bad = _parse_marker_content(inside)
         refs |= found
         issues.extend(bad)
     for match in PAREN_GROUP_RE.finditer(text or ""):
-        body = match.group(1)[1:-1]
+        body = _without_sites(match.group(1)[1:-1])
         if not _marker_like(body):
             continue
         # Parentheses also hold ordinary prose ("(the S3 region)", "(new S7 line)"), so

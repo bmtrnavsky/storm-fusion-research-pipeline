@@ -667,6 +667,7 @@ def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False,
                 f"Answer these questions from this seat's viewpoint only:\n{questions}\n"
                 f"{grounding}\n"
                 f"{pov.WEIGH if closing else ''}"
+                f"{own.EVIDENCE + ' Say so when that is all you found.' + chr(10) if closing and sources else ''}"
                 "End with 3-5 key findings."
                 f"{pov.QUOTE_RULE if closing and sources else ''}"
                 f"{pov.CLOSING_LINES if closing else ''}"

@@ -350,3 +350,11 @@ def test_a_voice_weighs_both_sides_of_its_own_view_and_makes_its_own_call():
         assert "the pros and the cons as this seat sees them" in text and "against your first" not in text
     for _, _, _, text in host.of("answer"):
         assert "then make your own call" in text and "do not aim for a middle position" in text
+
+
+def test_voices_are_asked_for_first_hand_evidence_but_not_told_where_to_look():
+    host = Host()
+    go(host)
+    for _, _, _, text in [*host.of("plan"), *host.of("answer")]:
+        assert "first-hand" in text and "sells" in text
+    assert all("Where you look is up to you" in c[3] for c in host.of("plan"))

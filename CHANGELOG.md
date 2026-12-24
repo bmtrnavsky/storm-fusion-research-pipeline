@@ -94,6 +94,7 @@ files, tool arguments and result fields from 0.6 still work.
   - A `moa` fanout counts toward the 48-answer cap on both paths. Search results are bounded, web addresses only, and cached per
     service. Searches count against the time limit. Malformed panel files are refused before any call.
   - Saved files are private to your user and never replace an existing file.
+- Fixed: a site name that starts like a marker, such as `[s2bianalytics.com]`, was read as a broken citation.
 - Fixed: `produce[s]`, an editor's bracket inside a word, was read as a broken citation and stopped the run.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.

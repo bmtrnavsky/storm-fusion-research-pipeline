@@ -28,6 +28,10 @@ MAX_FOUND = 10  # sources one voice is shown
 PAGE_CHARS = 6000
 JUDGE_CHARS = 400
 SEARCH_SECONDS = 180  # all of one voice's searching and reading
+EVIDENCE = (
+    "Prefer first-hand evidence: original studies and data, official documents, and people describing what "
+    "they did themselves. A page that sells something is weak evidence for the thing it sells."
+)
 CONTEXT_TITLE = "What the human told every voice"
 
 
@@ -79,7 +83,7 @@ def plan_prompt(topic: str, seat: dict, context: str) -> str:
         f"Topic: {topic}\n{told}"
         f"You will have to answer these from this seat's viewpoint:\n{questions}\n\n"
         f"Choose 2 to {MAX_QUERIES} web searches that this seat would run to make a good decision. Between them, "
-        "look for the pros and the cons as this seat sees them. Where you look is up to you. Each one is a short "
+        f"look for the pros and the cons as this seat sees them. Where you look is up to you. {EVIDENCE} Each one is a short "
         "search, under 15 words, and never private details about a person.\n"
         "Reply with only the searches, one per line, each starting with SEARCH:"
     )
