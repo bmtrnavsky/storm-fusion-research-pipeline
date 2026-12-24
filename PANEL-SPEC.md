@@ -179,8 +179,14 @@ calls still waiting are not started.
 **Quotes from sources that do not check out.** In a voice's answer, code takes the quote marks off and
 changes no word. A phrase pinned on a source that does not contain it is tagged `(unverified)`, and the
 judge sees that tag. The original is kept in `original`, the phrases in `failed_quotes`, and the
-appendix gives the count. An invented source or URL still stops the run, and so does a bad quote in the
-judge's own text.
+appendix gives the count. A bad quote in the judge's own text stops the run.
+
+**Citations that fail the check.** An invented source or URL, a missing citation, or a marker the check
+cannot read is never accepted. On Hermes, with the brief on, the same model gets the same question once
+more. The second answer goes through the same check, and a second failure stops the run with
+`citation_mismatch`. The first answer never reaches the judge. It is kept in `refused_answers` on that seat
+report with the reason, listed in `attempts`, counted as a call, and named in the appendix. `run_panel.py`,
+and Hermes with the brief off, stop at the first failure.
 
 **Untrusted text.** Model answers, web text and `--answers` files are untrusted. The brief and appendix
 drop control and direction characters, and break links, images and HTML that did not come from code. The

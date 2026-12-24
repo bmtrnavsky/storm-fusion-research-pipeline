@@ -371,7 +371,10 @@ def validate_judge_panel(parsed, text: str = "") -> dict:
 
 def _shown(report: dict) -> dict:
     """A raw answer for the tool result, without characters that hide or reorder text."""
-    return {k: pov._visible(v) if k in ("findings", "original") and isinstance(v, str) else v for k, v in report.items()}
+    shown = {k: pov._visible(v) if k in ("findings", "original") and isinstance(v, str) else v for k, v in report.items()}
+    if shown.get("refused_answers"):
+        shown["refused_answers"] = [{k: pov._visible(v) for k, v in r.items()} for r in shown["refused_answers"]]
+    return shown
 
 
 def check_answer(report: dict, sources: list, seat: str) -> None:
@@ -925,7 +928,22 @@ def make_panel_handler(ctx: Any):
             number, seat, voice = asked[index]
             # One global, stable numbering so a seat's [S2] and the judge's [S2] match.
             prompt = _seat_prompt(topic, seat, all_sources, closing=brief_on)[0]["content"]
-            result = seat_call(seat, voice["slot"], prompt)
+            refused: list[dict] = []
+            while True:
+                try:
+                    return keep(index, seat_call(seat, voice["slot"], prompt), refused)
+                except CitationError as exc:
+                    # The same model gets the same question once more. The check does not change.
+                    if refused or clock.doomed or not brief_on:
+                        raise
+                    first = slots[index]
+                    refused.append({"findings": first.get("original") or first["findings"], "reason": str(exc)})
+                    attempts.append({"model": voice["slot"].get("model"), "provider": voice["slot"].get("provider"),
+                                     "problem": redact(f"citation check: {exc}")[:300]})
+
+        def keep(index: int, result: Any, refused: list[dict]) -> None:
+            """Save the answer first, then check it, so nothing paid for is lost."""
+            number, seat, voice = asked[index]
             label = f"{result.provider}/{result.model}"
             report = slots[index] = {
                 "seat": seat["name"],
@@ -935,8 +953,10 @@ def make_panel_handler(ctx: Any):
                 "pov": f"P{number}",
                 "voice": voice["voice"],
                 "engine": voice["engine"],
+                **({"refused_answers": refused} if refused else {}),
             }
-            spent[index] = {"seat": seat["name"], "model": label, "tokens": result.usage.total_tokens}
+            before = (spent[index] or {}).get("tokens") or 0
+            spent[index] = {"seat": seat["name"], "model": label, "tokens": before + (result.usage.total_tokens or 0)}
             if retrieval_on:
                 check_answer(report, all_sources, seat["name"])
 
@@ -969,7 +989,7 @@ def make_panel_handler(ctx: Any):
                 topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
                 appendix_name=names.get("appendix", ""), timing=clock.report(),
                 calls=len(reports) + len(attempts) + 1,
-                notes=[*dict.fromkeys(rerouted), pov.quotes_note(reports)],
+                notes=[*dict.fromkeys(rerouted), *(pov.refused_note(r) for r in reports), pov.quotes_note(reports)],
             )
             if folder:
                 try:

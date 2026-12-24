@@ -1297,3 +1297,81 @@ def test_a_hermes_without_the_switch_still_answers(monkeypatch, attrs):
     _with_hermes_hook(monkeypatch, attrs)
     result, _ = panel.ask_host(lambda r, s: LLMResult("ok", model="m"), {"model": "m"}, lambda: 5, [])
     assert result.text == "ok"
+
+
+# --- an answer that fails the citation check is asked for once more ---------------------
+
+
+@pytest.fixture
+def hermes_go(tmp_path, monkeypatch, capsys):
+    return lambda sp, **kw: run("hermes", tmp_path, monkeypatch, capsys, sp, **kw)
+
+
+class Turns(dict):
+    """Voices that say something new each time they are asked. The last line repeats."""
+
+    def get(self, model, default=None):
+        lines = super().get(model)
+        return default if lines is None else lines.pop(0) if len(lines) > 1 else lines[0]
+
+
+BAD_THEN = "I say no, the dock floods [S1; opinion, built around 5-6 wet weeks]."  # the live failure's shape
+GOOD = said("The plan holds up well enough [S1].")
+
+
+def test_one_bad_citation_does_not_throw_away_the_whole_run(hermes_go):
+    """Live: one stray bracket in answer 13 of 48 stopped the run."""
+    res, calls = hermes_go(spec(), voices=Turns({"model-b": [BAD_THEN, GOOD], "model-a": [GOOD]}), retrieval=True)
+    assert res["success"], res
+    assert kinds(calls) == ["voice"] * 3 + ["judge"]
+    again = [c["prompt"] for c in calls if c["model"] == "model-b"]
+    assert again[0] == again[1]  # the same question, so nothing steers the second answer
+    report = res["seat_reports"][1]
+    assert report["findings"] == GOOD and "rejected" not in report
+    # The first answer is out of the judge's sight, but it is kept, with the reason.
+    assert "floods" not in calls[-1]["prompt"] and "floods" not in res["report"]
+    assert report["refused_answers"][0]["findings"] == BAD_THEN and report["refused_answers"][0]["reason"]
+    appendix = res["appendix"]
+    assert "model-b answered again for associate" in appendix and "Model calls: 4" in appendix
+    assert "refused_answers" not in res["seat_reports"][0]
+
+
+def test_a_second_bad_citation_stops_the_run(hermes_go):
+    res, calls = hermes_go(spec(), voices=Turns({"model-b": ["Triples [S9].", "Doubles [S8].", GOOD], "model-a": [GOOD]}),
+                    retrieval=True)
+    assert res["code"] == "citation_mismatch" and kinds(calls) == ["voice"] * 3
+    report = res["seat_reports"][1]
+    assert report["findings"] == "Doubles [S8]." and "S8" in report["rejected"]
+    assert report["refused_answers"][0]["findings"] == "Triples [S9]."
+
+
+def test_the_first_answers_tokens_still_count(hermes_go):
+    res, _ = hermes_go(spec(), voices=Turns({"model-b": [BAD_THEN, GOOD], "model-a": [GOOD]}), retrieval=True)
+    once, twice = (u["tokens"] for u in res["usage"])
+    assert twice == 2 * once
+
+
+def test_a_refused_answer_cannot_carry_hidden_text_out_of_hermes(tmp_path, monkeypatch, capsys):
+    bad = "No \u202eevil\u202c [S9]."
+    res, _ = run("hermes", tmp_path, monkeypatch, capsys, spec(),
+                 voices=Turns({"model-b": [bad, GOOD], "model-a": [GOOD]}), retrieval=True)
+    assert "\u202e" not in res["seat_reports"][1]["refused_answers"][0]["findings"]
+    assert "citation check" in res["attempts"][0]["problem"]
+
+
+def test_the_command_line_still_stops_at_the_first_bad_citation(tmp_path, monkeypatch, capsys):
+    """A test on main requires it. Its saved answers can be replayed with --answers instead."""
+    res, calls = one(tmp_path, monkeypatch, capsys, spec(models=("model-b",)),
+                     voices=Turns({"model-b": ["Triples [S9].", GOOD]}), retrieval=True)
+    assert res["code"] == "citation_mismatch" and kinds(calls) == ["voice"]
+
+
+def test_with_the_brief_off_a_bad_citation_still_stops_at_once(hermes_go):
+    res, calls = hermes_go(spec(models=("model-b",), brief=False),
+                           voices=Turns({"model-b": ["Triples [S9].", GOOD]}), retrieval=True)
+    assert res["code"] == "citation_mismatch" and kinds(calls) == ["voice"]
+
+
+def test_the_prompt_keeps_square_brackets_for_sources(go):
+    _, calls = go(spec(), voices={"model-a": GOOD, "model-b": GOOD}, retrieval=True)
+    assert "Square brackets are only for [S#] markers" in calls[0]["prompt"]

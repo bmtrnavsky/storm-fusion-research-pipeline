@@ -263,8 +263,19 @@ def own_words(text: str) -> dict:
 
 QUOTE_RULE = (
     "\nUse quotation marks only around words copied exactly from a source above, with its [S#] in "
-    "the same sentence. Write your own suggested wording and your emphasis without quotation marks."
+    "the same sentence. Write your own suggested wording and your emphasis without quotation marks. "
+    "Square brackets are only for [S#] markers. Put labels and asides in round brackets."
 )
+
+
+def refused_note(report: dict) -> str:
+    """Says that an answer is a second try, and where the first one is."""
+    if not report.get("refused_answers"):
+        return ""
+    return (
+        f"{report['model']} answered again for {report['seat']}, because its first answer failed the "
+        "citation check. The first answer was not used. It is in seat_reports, under refused_answers."
+    )
 
 
 def quotes_note(reports: list[dict]) -> str:

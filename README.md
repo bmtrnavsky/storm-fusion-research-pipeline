@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-734%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-742%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -13,8 +13,8 @@ You pick the engine every run. No hardcoded models.
 
 Every seat's answer is grounded in retrieved sources and cited as `[S#]`. Before
 you see the report, the built-in citation verifier checks every marker, URL, and
-quoted passage against those sources, at the quote level. An invented source stops the
-run. A quote that is not in its source loses its quotation marks and is tagged.
+quoted passage against those sources, at the quote level. An invented source never gets through to the
+report. A quote that is not in its source loses its quotation marks and is tagged.
 You decide what it means.
 
 One judge call reads every answer and writes a decision brief you can read in a few minutes:
@@ -204,8 +204,10 @@ its calls to avoid that. `run_panel.py` does not stream yet, so use the Hermes t
 such a gateway.
 
 A quote in a model's answer that is not in its source no longer stops the run by itself. Code
-takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source
-still stops the run.
+takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source,
+or a citation the check cannot read, does more: the Hermes tool asks the same model the same question once
+more, says so in the appendix and keeps the first answer in the result. A second failure stops the run.
+`run_panel.py` stops at the first one.
 
 `evals/planted_dissent.py` tests dissent on real models: ten cases with one planted objection
 each, the same answers through the old path and the new one, and a blind packet for a grader. It
@@ -353,7 +355,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (734 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (742 passed)._
 
 ## Built by
 
