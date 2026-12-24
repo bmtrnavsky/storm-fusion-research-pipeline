@@ -84,7 +84,7 @@ import uuid
 
 if __package__:
     from . import brief as pov
-    from .parallel import Clock, bounded, check_parallel, run_jobs
+    from .parallel import CallTimeout, Clock, bounded, check_parallel, run_jobs
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         JUDGE_TIMEOUT_SECONDS,
@@ -102,7 +102,7 @@ if __package__:
     from .retrieval import RetrievalError, Source, compose_query, make_retriever
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import brief as pov
-    from parallel import Clock, bounded, check_parallel, run_jobs
+    from parallel import CallTimeout, Clock, bounded, check_parallel, run_jobs
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         JUDGE_TIMEOUT_SECONDS,
@@ -765,11 +765,19 @@ def main(argv=None):
     judge_timeout = max(args.timeout, JUDGE_TIMEOUT_SECONDS)
     clock.done("retrieval")
 
+    retried = []
+
     def timed(messages, slot, max_tokens, seconds, judging=False):
         """One call that cannot outlast its own limit or the run's."""
-        allowed = clock.allow(seconds, judge=judging)
-        return bounded(lambda: complete(messages, slot, defaults, args.temperature, max_tokens,
-                                        allowed, args, bindings), allowed + 5)
+        for last in (False, True):
+            allowed = clock.allow(seconds, judge=judging)
+            try:
+                return bounded(lambda: complete(messages, slot, defaults, args.temperature, max_tokens,
+                                                allowed, args, bindings), allowed + 5)
+            except Exception as exc:  # a stall gets one more try; any other error stops the run
+                if last or not (isinstance(exc, (CallTimeout, TimeoutError)) or "timed out" in str(exc)):
+                    raise
+                retried.append(slot.get("model") or defaults["model"])
 
     def ask(pov_id, voice, messages):
         """One voice's answer: a live call, or the saved one."""
@@ -862,7 +870,8 @@ def main(argv=None):
         documents = pov.finish(
             topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
             appendix_name=os.path.basename(f"{stem}-appendix.md") if stem else "",
-            timing=clock.report(), calls=len(planned), notes=[pov.quotes_note(reports)],
+            timing=clock.report(), calls=len(planned) + len(retried),
+            notes=[f"Asked again after a stall: {', '.join(retried)}." if retried else "", pov.quotes_note(reports)],
         )
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"

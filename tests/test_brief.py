@@ -930,6 +930,43 @@ def test_backup_provider_answers_with_the_same_model(trouble):
     assert res["attempts"][0]["provider"] == "first"
 
 
+@pytest.mark.parametrize("asked", ["answer", "judge"])
+def test_one_stall_does_not_throw_away_the_whole_run(monkeypatch, asked):
+    """Live: two of three answers came back and the third stalled, with no backup listed."""
+    monkeypatch.setattr(panel, "TIMEOUT_GRACE_SECONDS", 0)
+    monkeypatch.setattr(panel, "JUDGE_TIMEOUT_SECONDS", 0.2)
+    stalls = [1]
+    route = {"slow": lambda: time.sleep(2) if stalls and stalls.pop() else None}
+    sp = {**spec(), "timeout": 0.2}
+    (sp["lineup"][1] if asked == "answer" else sp["judge"])["provider"] = "slow"
+    res = hermes(RouteLLM(route), sp)
+    assert res["success"], res
+    assert len(res["attempts"]) == 1 and "Model calls: 4." in res["appendix"]
+
+
+def test_a_stall_twice_in_a_row_stops_the_run(monkeypatch):
+    monkeypatch.setattr(panel, "TIMEOUT_GRACE_SECONDS", 0)
+    sp = {**spec(), "timeout": 0.1}
+    sp["lineup"][1]["provider"] = "slow"
+    res = hermes(RouteLLM({"slow": lambda: time.sleep(1)}), sp)
+    assert res["code"] == "call_timeout" and len(res["attempts"]) == 2
+    assert [r["model"] for r in res["seat_reports"]] == ["main/model-a"]
+
+
+def test_cli_asks_again_after_one_stall(tmp_path, monkeypatch, capsys):
+    real, stalls = run_panel.complete, [1]
+
+    def flaky(*a, **k):
+        if stalls:
+            stalls.pop()
+            raise RuntimeError("model-a at x: timed out")
+        return real(*a, **k)
+
+    monkeypatch.setattr(run_panel, "complete", flaky)
+    res, _ = one(tmp_path, monkeypatch, capsys, spec())
+    assert res["success"] and "Asked again after a stall" in res["appendix"]
+
+
 def test_run_stops_when_every_route_fails():
     res = hermes(RouteLLM({"first": "stand-in-9", "second": RuntimeError("down")}), with_backup())
     assert not res["success"] and "first" in res["error"] and "second" in res["error"]

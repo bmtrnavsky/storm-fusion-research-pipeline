@@ -145,12 +145,21 @@ def check_backups(slots: list[dict]) -> None:
 def ask_host(call: Any, slot: dict, seconds: Any, attempts: list[dict]) -> tuple[Any, dict]:
     """(result, route) from the slot or its first working backup. Never another model.
 
+    With no backup listed, a stalled or swapped call is tried once more on the same provider:
+    on a big panel one stall is likely, and it would throw away every other answer.
+
     ``seconds()`` is the time this try may take, and ``call(route, seconds)`` makes it. A swapped
     answer is thrown away. Every failed try goes in ``attempts``.
     """
     routes = [slot, *({**slot, **b} for b in slot.get("backups") or [])]
     failures: list[tuple[dict, Exception]] = []
+    if len(routes) == 1:  # nowhere else to go, so a stall or a swap gets one more try here
+        routes.append(slot)
     for route in routes:
+        if len(failures) == 1 and route is slot and getattr(failures[0][1], "code", None) not in (
+            "call_timeout", "model_swapped"
+        ):
+            break
         try:
             allowed = seconds()
             result = bounded(lambda r=route, s=allowed: call(r, s), allowed + TIMEOUT_GRACE_SECONDS)
@@ -166,8 +175,8 @@ def ask_host(call: Any, slot: dict, seconds: Any, attempts: list[dict]) -> tuple
             failure = exc
         failures.append((route, failure))
         attempts.append({"model": route.get("model"), "provider": route.get("provider"), "problem": str(failure)[:300]})
-    if len(failures) == 1:
-        raise failures[0][1]
+    if all(route is slot for route, _ in failures):
+        raise failures[-1][1]
     tried = "; ".join(f"{r.get('provider') or 'main provider'}: {e}" for r, e in failures)
     raise PanelError(f"{slot.get('model')} failed on every provider ({tried})", code="model_unavailable")
 
