@@ -834,3 +834,45 @@ def test_old_format_verdict_lists_are_citation_checked(go, valid_panel, extra):
 def test_repeated_key_is_seen_behind_another_object():
     text = "Schema: {}\n" + json.dumps(page())[:-1] + ', "dissent": []}'
     assert panel._parsed(LLMResult(text=text, parsed=page())) is None
+
+
+# --- found on the live Hermes host --------------------------------------------------------
+
+
+class HostLLM:
+    """Hermes gives plugin calls 30 seconds by default and may fall back to another model."""
+
+    def __init__(self, swap=None):
+        self.swap, self.timeouts = swap or {}, []
+
+    def complete(self, messages, **kw):
+        self.timeouts.append(kw.get("timeout"))
+        return LLMResult(text="Answer.\nBOTTOM LINE: Yes.\nOBJECTIONS: none",
+                         model=self.swap.get(kw["model"], kw["model"]))
+
+    def complete_structured(self, **kw):
+        self.timeouts.append(kw.get("timeout"))
+        out = page() if "merging" in kw["instructions"][:200] else verdict()
+        return LLMResult(text=json.dumps(out), parsed=out, model=self.swap.get(kw["model"], kw["model"]))
+
+
+def test_hermes_calls_ask_for_a_long_enough_timeout():
+    llm = HostLLM()
+    assert json.loads(panel.make_panel_handler(FakeCtx(llm))(spec()))["success"]
+    assert llm.timeouts == [panel.CALL_TIMEOUT_SECONDS] * 4 and panel.CALL_TIMEOUT_SECONDS >= 300
+    llm = HostLLM()
+    panel.make_panel_handler(FakeCtx(llm))(spec(timeout=45))
+    assert set(llm.timeouts) == {45}
+
+
+@pytest.mark.parametrize("asked", ["model-b", "judge-model"])
+def test_a_model_the_host_swapped_is_named_in_the_report(asked):
+    res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM({asked: "stand-in-9"})))(spec()))
+    assert res["success"]
+    assert f"{asked} was asked for, but stand-in-9 answered" in res["report"]
+
+
+def test_a_dated_or_prefixed_model_id_is_not_a_swap():
+    swap = {"model-b": "model-b-2026-11-01", "judge-model": "vendor/judge-model"}
+    res = json.loads(panel.make_panel_handler(FakeCtx(HostLLM(swap)))(spec()))
+    assert "was asked for" not in res["report"]

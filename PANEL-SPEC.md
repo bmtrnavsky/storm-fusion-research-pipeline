@@ -133,6 +133,9 @@ dissent not visible. Neither is ever reported as agreement. If that voice stated
 it gets an ID like any other. If the judge answers such a run in
 the old format, the run is accepted and the report says POV disagreement was not checked.
 
+**Swapped models.** Hermes can answer with a fallback model after an error. The report names the
+model asked for and the one that answered. Read a swapped voice as the model that answered.
+
 **Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt
 unchanged, and the report says dissent was not checked.
 

@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Sharing the generation budget is what silently emptied the judge.
 JUDGE_DEFAULT_MAX_TOKENS = 8192
 MIN_JUDGE_MAX_TOKENS = 512
+# Hermes gives a plugin call 30 seconds unless it asks for more. Reasoning models need longer.
+CALL_TIMEOUT_SECONDS = 600
 
 
 class PanelError(RuntimeError):
@@ -96,6 +98,15 @@ def _parsed(result: Any) -> dict | None:
     if parsed and isinstance(text, str) and _repeats_a_key(text):
         return None
     return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
+
+
+def _swapped(slot: dict, result: Any) -> str:
+    """A note when the host answered with another model. Hermes may fall back on an error."""
+    asked = str(slot.get("model") or "").rsplit("/", 1)[-1].split(":", 1)[0].lower()
+    got = str(getattr(result, "model", None) or "").rsplit("/", 1)[-1].lower()
+    if not asked or not got or asked in got or got in asked or slot.get("provider") == "moa":
+        return ""
+    return f"{slot['model']} was asked for, but {result.model} answered."
 
 
 def _was_truncated(result: Any, cap: Any) -> bool:
@@ -363,6 +374,10 @@ PANEL_TOOL_SCHEMA = {
                     "when off."
                 ),
             },
+            "timeout": {
+                "type": "number",
+                "description": "Seconds allowed for each model call (default 600).",
+            },
             "top_k": {
                 "type": "integer",
                 "description": "Sources retrieved per seat (default 5).",
@@ -480,6 +495,7 @@ def make_panel_handler(ctx: Any):
             temperature = args.get("temperature")
             max_tokens = args.get("max_tokens")
             judge_max_tokens = args.get("judge_max_tokens")
+            timeout = args.get("timeout") or CALL_TIMEOUT_SECONDS
         except (KeyError, TypeError) as exc:
             return json.dumps({"success": False, "error": f"Bad arguments: {exc}"})
 
@@ -566,6 +582,7 @@ def make_panel_handler(ctx: Any):
         pages: list[dict] = []
         usage: list[dict] = []
         synthesis_usage: list[dict] = []
+        swaps: list[str] = []
 
         def structured(slot: dict, instructions: str, schema: dict, step: str, name: str) -> Any:
             """One merge or judge call. Both use the judge budget and stop if cut off."""
@@ -579,8 +596,10 @@ def make_panel_handler(ctx: Any):
                 model=slot.get("model"),
                 temperature=temperature,
                 max_tokens=judge_max_tokens,
+                timeout=timeout,
                 purpose=f"storm-fusion-research.{step}",
             )
+            swaps.append(_swapped(slot, result))
             synthesis_usage.append(
                 {
                     "step": step,
@@ -612,8 +631,10 @@ def make_panel_handler(ctx: Any):
                         model=slot.get("model"),
                         temperature=temperature,
                         max_tokens=max_tokens,
+                        timeout=timeout,
                         purpose="storm-fusion-research.run_seat",
                     )
+                    swaps.append(_swapped(slot, result))
                     if _was_truncated(result, max_tokens):
                         raise PanelError(
                             f"seat '{seat['name']}' was cut off by max_tokens; "
@@ -680,8 +701,9 @@ def make_panel_handler(ctx: Any):
             )
             merges = [u for u in synthesis_usage if u["step"] == "merge"]
             merge_note = merge_note if merges else ""
+            run_note = " ".join([merge_note, *dict.fromkeys(filter(None, swaps))]).strip()
             report = pov.render_report(
-                topic, panel, pages if pages_on else None, kind, merge_note, grounded, reports
+                topic, panel, pages if pages_on else None, kind, run_note, grounded, reports
             )
         except (PanelError, CitationError, RetrievalError, pov.PageError) as exc:
             code = getattr(exc, "code", "panel_error")

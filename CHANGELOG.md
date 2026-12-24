@@ -33,6 +33,10 @@ result fields from 0.6 still work.
   answer, and mark one that failed the citation check `rejected`.
 - Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
   after paying for the calls. Its reference models are now voices, and their answers are saved.
+- Fixed: Hermes gives a plugin call 30 seconds by default, too short for reasoning models. The
+  tool now asks for 600 (`timeout` changes it).
+- Hermes may fall back to another model on an error. The report now names any model that was
+  asked for but did not answer.
 - Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.
