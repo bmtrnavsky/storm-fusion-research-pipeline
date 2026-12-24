@@ -363,7 +363,7 @@ def judge_prompt(topic: str, seats: list[dict], reports: list[dict], kind: str,
     one = bool(reports) and is_one_model(reports)
     low, high = target_words(max(len(seats), 1), one, importance)
     middle = (low + high) // 2
-    per_pov = int(middle * 0.4 / max(len(seats), 1))
+    per_pov = int(middle * 0.32 / max(len(seats), 1))
     chunks = []
     for number, seat in enumerate(seats, 1):
         asked = "".join(f"\n- {q}" for q in seat.get("questions") or [])
@@ -405,7 +405,7 @@ def judge_prompt(topic: str, seats: list[dict], reports: list[dict], kind: str,
         "Mark more if they truly differ. The rest go in an appendix.\n"
         f"{_claims_rule(kind, sources)} About {int(middle * 0.2)} words in all.\n"
         f"- povs: every POV exactly once, by its P number. view is what this POV adds to the "
-        f"decision: its main point, its best evidence, and what it worries about. About {per_pov} "
+        f"decision: its main point, its best evidence, and what it worries about. At most {per_pov} "
         "words each. Write about the POV. Never describe what a single answer said or use its ID "
         "here: code prints each answer's own words.\n"
         "- conflicts: where POVs pull against each other: their P numbers and the issue in one "
@@ -479,7 +479,8 @@ def find_quote(quote: str, text: str) -> str | None:
         near = widen(".!?;")
         cut = (near[0] > start, near[1] < end)
         start, end = near
-    found = _line(re.sub(r"^\s*(?:[-*>#]+|\d+[.)])\s+", "", text[start:end]))
+    found = re.sub(r"^\s*(?:[-*>#]+|\d+[.)])\s+", "", text[start:end])
+    found = _line(re.sub(rf"{_LEAD}(?:BOTTOM LINE|OBJECTIONS?){_TAIL}", "", found, count=1, flags=re.I))
     return ("\u2026 " if cut[0] else "") + found + (" \u2026" if cut[1] else "")
 
 

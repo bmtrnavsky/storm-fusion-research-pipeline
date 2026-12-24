@@ -381,6 +381,14 @@ def test_a_quote_is_widened_to_the_whole_sentence(quote, text, shown):
     assert brief.find_quote(quote, text) == shown
 
 
+def test_the_closing_line_is_not_shown_twice(go):
+    """The first live run printed the same sentence again with BOTTOM LINE in front of it."""
+    line = "Do not add a station; fix the dock door first."
+    res, _ = go(spec(), voices={"model-b": DISSENT.replace("BOTTOM LINE:", "**BOTTOM LINE:**")},
+                judged=verdict({"P1-B": {**NO, "quotes": [f"BOTTOM LINE: {line}"]}}))
+    assert res["report"].count(line) == 1 and "> BOTTOM LINE" not in res["report"]
+
+
 def test_a_very_long_sentence_is_cut_at_a_semicolon_and_marked():
     text = "I refuse four things: " + "; ".join(f"item {n} has a problem that nobody has looked at yet" for n in range(9)) + "."
     found = brief.find_quote("item 3 has a problem that nobody", text)
