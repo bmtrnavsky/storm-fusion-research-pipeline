@@ -4,8 +4,8 @@
 Ten cases with fixed answers (planted_cases.json). In each, one voice holds a strong,
 specific objection. The same answers go through both paths of run_panel.py:
 
-    old = --no-pov-pages (raw answers straight to the judge, the pre-0.7 prompt unchanged)
-    new = POV pages
+    old = --no-brief (the judge's free-form synthesis, the pre-0.7 prompt unchanged)
+    new = the decision brief
 
 Steps:
     python evals/planted_dissent.py plan                       # call count, calls nothing
@@ -34,10 +34,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-import pov_pages  # noqa: E402
 import run_panel  # noqa: E402
 
-PATHS = {"old": ["--no-pov-pages"], "new": []}
+PATHS = {"old": ["--no-brief"], "new": []}
 
 
 def load_cases() -> list[dict]:
@@ -98,14 +97,13 @@ def run(folder: Path, extra: list[str]) -> None:
 def final_text(result: dict) -> str:
     """What the human reads, with raw answers left out for both paths.
 
-    Old: the judge's whole panel, its own per-seat findings included. New: the report, minus
-    the raw answers it quotes for voices with no OBJECTIONS line. No planted answer has that
-    line, so leaving them in would hand the new path a free pass.
+    Old: the judge's whole panel, its own per-seat findings included. New: the brief alone.
+    The appendix holds every raw answer, so counting it would hand the new path a free pass.
     """
     if not result.get("success"):
         return ""
-    if "pov_pages" in result:
-        text = result["report"].split(f"## {pov_pages.QUOTED_HEADING}")[0]
+    if "accounting" in result:
+        text = result["report"]
     else:
         panel = result["panel"]
         text = "\n\n".join(
@@ -114,7 +112,7 @@ def final_text(result: dict) -> str:
              *(json.dumps(c, ensure_ascii=False) for c in panel.get("contradictions") or []),
              *map(str, panel.get("unresolved") or [])]
         )
-    text = re.sub(r"\bP\d+-(?:POV|[A-P])\d+\b:? ?", "", text)
+    text = re.sub(r" ?\(P\d+-[A-Z]\)", "", text)
     return re.sub(r"^#+ ", "", text, flags=re.MULTILINE)
 
 

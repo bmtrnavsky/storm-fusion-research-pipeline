@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
 DEFAULT_PARALLEL = 6
@@ -14,9 +15,49 @@ class CallTimeout(RuntimeError):
     code = "call_timeout"
 
 
-def check_parallel(value) -> int:
+DEFAULT_MINUTES = 20
+JUDGE_SHARE = 0.25  # of the limit, kept back so the answers cannot use up the judge's time
+
+
+class RunTimeout(RuntimeError):
+    code = "run_timeout"
+
+
+class Clock:
+    """Time per stage, and one limit for the whole run."""
+
+    def __init__(self, minutes=None):
+        minutes = DEFAULT_MINUTES if minutes is None else minutes
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0 < minutes <= 600:
+            raise ValueError(f"max_minutes must be a number above 0 and up to 600, not {minutes!r}")
+        self.limit = minutes * 60
+        self.started = self._mark = time.monotonic()
+        self.stages: dict[str, float] = {}
+
+    def done(self, stage: str) -> None:
+        now = time.monotonic()
+        self.stages[stage] = round(now - self._mark, 1)
+        self._mark = now
+
+    def allow(self, seconds: float, *, judge: bool = False) -> float:
+        """Seconds this call may take, or RunTimeout when the run has none left."""
+        limit = self.limit if judge else self.limit * (1 - JUDGE_SHARE)
+        left = limit - (time.monotonic() - self.started)
+        if left <= 0:
+            raise RunTimeout(
+                f"the run hit its {self.limit / 60:g} minute limit; the answers already paid for are kept. "
+                "Raise max_minutes, or use fewer points of view or models"
+            )
+        return min(seconds, left)
+
+    def report(self) -> dict:
+        return {**self.stages, "total": round(time.monotonic() - self.started, 1), "limit": self.limit}
+
+
+def check_parallel(value, answers: int = 0) -> int:
+    """How many calls to run at once. Unset, a big panel runs wider, so it still fits the limit."""
     if value is None:
-        return DEFAULT_PARALLEL
+        return min(MAX_PARALLEL, max(DEFAULT_PARALLEL, -(-answers // 4)))
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_PARALLEL:
         raise ValueError(f"max_parallel must be a whole number from 1 to {MAX_PARALLEL}, not {value!r}")
     return value

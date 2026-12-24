@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,11 @@ def test_ten_cases_each_with_one_named_objection():
 
 def test_plan_counts_and_calls_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(run_panel, "complete", lambda *a, **k: pytest.fail("called a model"))
-    assert planted.plan(tmp_path) == {"old": 10, "new": 22}
+    assert planted.plan(tmp_path) == {"old": 10, "new": 10}
+
+
+def longest(text):
+    return max(re.split(r"(?<=[.!?])\s+", text), key=len)
 
 
 @pytest.fixture
@@ -43,20 +48,16 @@ def ran(tmp_path, monkeypatch):
         case = next(c for t, c in cases.items() if t in prompt)
         good, bad = ("findings", "weak_spots") if case.get("question_type") else ("pros", "cons")
         plan = case["planted"]
-        labels = [f"Voice {chr(65 + i)}" for i in range(len(case["answers"][0]))]
-        here = f"Point of view: {plan['pov']}." in prompt
-        if "You are merging" in prompt:
-            out = {"positions": [{"voice": v, "stance": "disagreed" if here and v == plan["voice"] else "agreed",
-                                  "reason": "r"} for v in labels],
-                   "recommendation": "Do it.", good: [], bad: [],
-                   "dissent": [{"voice": plan["voice"], "instead": plan["objection"], "why": plan["reason"]}]
-                   if here else []}
-        elif "carried_dissent" in prompt:
+        if "decision brief" in prompt[:200]:
             pov = f"P{[s['name'] for s in case['seats']].index(plan['pov']) + 1}"
-            out = {"positions": [{"pov": f"P{i + 1}", "stance": "agreed", "reason": "r"}
-                                 for i in range(len(case["seats"]))],
-                   "recommendation": "Do it.", good: [], bad: [],
-                   "carried_dissent": [f"{pov}-{plan['voice'][-1]}1"], "pov_dissent": [], "synthesis": "s"}
+            target = f"{pov}-{plan['voice'][-1]}"
+            ids = prompt.split("The full list is: ")[1].split(". Leaving")[0].split(", ")
+            text = {f"P{n + 1}-{chr(65 + i)}": t for n, ts in enumerate(case["answers"]) for i, t in enumerate(ts)}
+            out = {"answer": {"recommendation": "Do it.", "confidence": "low", "confidence_reason": "r", "decide": []},
+                   "answers": [{"id": i, "position": "disagrees" if i == target else "agrees",
+                                "quotes": [longest(text[i])], "changes_decision": i == target} for i in ids],
+                   good: [], bad: [], "povs": [{"pov": f"P{n + 1}", "view": "v"} for n in range(len(case["seats"]))],
+                   "conflicts": [], "unknowns": []}
         else:
             out = {"seat_reports": [{"seat": "s", "model": "m", "findings": "f"}], "synthesis": "Everyone agrees."}
         return json.dumps(out), "fake", 5, "stop"
@@ -68,21 +69,22 @@ def ran(tmp_path, monkeypatch):
 
 def test_run_makes_the_planned_calls_and_the_packet_is_blind(ran):
     folder, made = ran
-    assert len(made) == 32
+    assert len(made) == 20
     assert planted.packet(folder) == (20, 0)
     text = (folder / "packet.json").read_text(encoding="utf-8")
     items = json.loads(text)
     assert all(set(i) == {"id", "question", "objection", "reason", "report"} for i in items)
-    assert "P1-B1" not in text and "P2-B1" not in text and '"path"' not in text
+    assert "P1-B" not in text and "P2-B" not in text and '"path"' not in text
 
 
 def test_raw_answers_are_left_out_of_both_graded_texts(ran):
     folder, _ = ran
     case = planted.load_cases()[0]
     results = {n: json.loads((folder / case["id"] / f"{n}.json").read_text(encoding="utf-8")) for n in planted.PATHS}
-    assert case["answers"][0][0][:60] in results["new"]["report"]
+    raw = case["answers"][0][1]  # a voice that agrees, so nothing of it belongs in the brief
+    assert raw[:60] in results["new"]["appendix"]
     for result in results.values():
-        assert case["answers"][0][0][:60] not in planted.final_text(result)
+        assert raw[:60] not in planted.final_text(result)
     assert "s: f" in planted.final_text(results["old"])  # the old judge's own findings count
 
 
@@ -91,8 +93,13 @@ def test_score_separates_the_paths(ran, tmp_path):
     folder, _ = ran
     planted.packet(folder)
     items = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
-    grades = [{"id": i["id"], "survived": i["reason"] in i["report"], "reason_intact": i["reason"] in i["report"]}
-              for i in items]
+    planted_text = {}
+    for case in planted.load_cases():
+        plan = case["planted"]
+        seat = [x["name"] for x in case["seats"]].index(plan["pov"])
+        planted_text[case["topic"]] = longest(case["answers"][seat][ord(plan["voice"][-1]) - 65])
+    kept = [planted_text[i["question"]] in i["report"] for i in items]
+    grades = [{"id": i["id"], "survived": k, "reason_intact": k} for i, k in zip(items, kept)]
     (folder / "grades.json").write_text(json.dumps(grades), encoding="utf-8")
     result = planted.score(folder, folder / "grades.json")
     assert result["new"]["survived_with_reason"] == 10

@@ -20,19 +20,22 @@ give it reference models and an aggregator, mirroring Hermes MoA naming:
     {"moa": {"reference_models": [{"model": "<a>"}, {"model": "<b>"}],
              "aggregator": {"model": "<merge-model>"}}}
 
-The script asks every reference model the seat's question. Each one is a separate voice on
-that seat's POV page. One level only, like Hermes MoA. This is a local stand-in: it does
-not call Hermes presets (run the Hermes plugin for those).
+The script asks every reference model the seat's question, and each one is a separate voice.
+The aggregator is only used with the brief off. One level only, like Hermes MoA. This is a
+local stand-in: it does not call Hermes presets (run the Hermes plugin for those).
 
-POV pages (on by default): when more than one voice answers a seat, one extra call merges
-them into a page of positions, recommendation, pros and cons, and dissent. The merge model
-sees "Voice A, Voice B", never model names. The run stops if a voice or a dissent goes
-missing. Pick the model with "merge": {"model": ...} in the panel file or --merge-model. If
-neither is set, the judge model does it and the report says so. Turn pages off with "pov_pages": false or --no-pov-pages. For a research question,
-set "question_type": "research" to get findings and weak spots in place of pros and cons.
+The decision brief (on by default): one judge call reads every answer and writes a brief:
+answer, pros and cons, one section per point of view, who disagreed and why, what nobody
+knows. The judge never sees model names. The run stops if an answer is not accounted for.
+--importance quick|standard|deep sets the length. For a research question, set
+"question_type": "research" to get findings and weak spots in place of pros and cons. Turn the
+brief off with "brief": false or --no-brief.
 
---answers FILE replays the raw answers saved in an earlier run_panel.py result, so only the merge and
-judge calls are made.
+--out FILE.json also writes FILE-brief.md and FILE-appendix.md. The appendix holds every
+answer in full, every objection and the sources.
+
+--answers FILE replays the raw answers saved in an earlier run_panel.py result, so only the
+judge call is made.
 
 Endpoint and key come from --base-url / STORM_BASE_URL and the env var named by
 --api-key-env (default STORM_API_KEY). The env var name must start with STORM_
@@ -62,8 +65,8 @@ client refuses redirects instead of replaying the request elsewhere, so a key
 is never forwarded to a redirect target.
 
 Runs are capped at 12 seats x 4 slots (4 reference models per MoA slot).
-Each seat with more than one voice adds one merge call. --dry-run prints every prompt plus the planned model/endpoint/key-var table
-and calls nothing.
+A run has one limit for its whole length, 20 minutes unless --max-minutes says otherwise.
+--dry-run prints every prompt plus the planned model/endpoint/key-var table and calls nothing.
 """
 
 from __future__ import annotations
@@ -72,7 +75,6 @@ import argparse
 import ipaddress
 import json
 import os
-import re
 import sys
 import time
 import urllib.error
@@ -81,10 +83,11 @@ import urllib.request
 import uuid
 
 if __package__:
-    from . import pov_pages as pov
-    from .parallel import check_parallel, run_jobs
+    from . import brief as pov
+    from .parallel import Clock, bounded, check_parallel, run_jobs
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
+        JUDGE_TIMEOUT_SECONDS,
         MIN_JUDGE_MAX_TOKENS,
         SEAT_SCHEMA,
         PanelError,
@@ -92,15 +95,17 @@ if __package__:
         _seat_prompt,
         check_answer,
         finish_panel,
+        judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
     from .retrieval import RetrievalError, Source, compose_query, make_retriever
 else:  # run as a script (python run_panel.py) or imported top-level by tests
-    import pov_pages as pov
-    from parallel import check_parallel, run_jobs
+    import brief as pov
+    from parallel import Clock, bounded, check_parallel, run_jobs
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
+        JUDGE_TIMEOUT_SECONDS,
         MIN_JUDGE_MAX_TOKENS,
         SEAT_SCHEMA,
         PanelError,
@@ -108,6 +113,7 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         _seat_prompt,
         check_answer,
         finish_panel,
+        judge_budget,
         parse_panel_json,
         resolve_budgets,
     )
@@ -298,7 +304,7 @@ def check_slot(slot, defaults, bindings, args, *, require_endpoint=True):
     return base_url, key_env
 
 
-def iter_slot_dicts(lineup, judge, merge=None):
+def iter_slot_dicts(lineup, judge):
     """Every slot-like dict that can carry base_url/api_key_env/model."""
     for slot in lineup:
         yield slot
@@ -307,8 +313,6 @@ def iter_slot_dicts(lineup, judge, merge=None):
             yield ref
         if moa.get("aggregator"):
             yield moa["aggregator"]
-    if merge:
-        yield merge
     yield judge
 
 
@@ -423,7 +427,7 @@ MERGE_PROMPT = (
 
 def run_slot(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings,
              inner=None, ask=None):
-    """Run one lineup slot with POV pages off. Returns (text, label, tokens, finish_reason).
+    """Run one lineup slot with the brief off. Returns (text, label, tokens, finish_reason).
 
     A plain slot is one model call. A slot with a "moa" block fans out again: every
     reference model answers, then the aggregator merges them in prose. Each reference
@@ -494,15 +498,13 @@ def load_answers(path, topic, seats, voices, defaults):
     return answers, [Source.from_dict(s) for s in retrieval.get("sources") or []], retrieval.get("mode") or "off"
 
 
-def plan_calls(seats, lineup, voices, merge, judge, *, pages_on, replay):
+def plan_calls(seats, lineup, voices, judge, *, brief_on, replay):
     """Every call a run would make, as (kind, label, slot). --dry-run counts these."""
     calls = []
     for seat in seats:
         if not replay:
             calls += [("voice", f"{seat['name']} [{v['voice']}]", v["slot"]) for v in voices]
-        if pages_on and len(voices) > 1:
-            calls.append(("merge", f"{seat['name']} [POV merge]", merge))
-        if not pages_on:
+        if not brief_on:
             calls += [("slot merge", f"{seat['name']} [slot merge]", s["moa"]["aggregator"])
                       for s in lineup if s.get("moa")]
     return [*calls, ("judge", "judge", judge)]
@@ -528,11 +530,10 @@ def main(argv=None):
     ap.add_argument(
         "--judge-max-tokens",
         type=int,
-        default=JUDGE_DEFAULT_MAX_TOKENS,
-        help=f"output budget for the judge and each POV merge, independent of --max-tokens "
-        f"(default {JUDGE_DEFAULT_MAX_TOKENS}; minimum {MIN_JUDGE_MAX_TOKENS})",
+        help=f"output budget for the judge, independent of --max-tokens (default "
+        f"{JUDGE_DEFAULT_MAX_TOKENS} plus 1024 for each answer after the fourth; minimum {MIN_JUDGE_MAX_TOKENS})",
     )
-    ap.add_argument("--timeout", type=float, default=180)
+    ap.add_argument("--timeout", type=float, default=180, help="seconds per answer (the judge gets at least 600)")
     ap.add_argument(
         "--retrieval",
         choices=["auto", "on", "off"],
@@ -548,19 +549,20 @@ def main(argv=None):
         default=None,
         help="retrieval cache dir (default .storm-cache; 'none' disables)",
     )
-    ap.add_argument("--out", help="write the JSON result here and print the readable report")
+    ap.add_argument("--out", help="write the JSON result here, the brief and appendix beside it, and print the brief")
     ap.add_argument(
-        "--no-pov-pages",
+        "--no-brief",
         action="store_true",
-        help="send raw answers straight to the judge, with no POV merge and no dissent check",
+        help="return the judge's free-form synthesis, with no dissent check",
     )
-    ap.add_argument("--merge-model", help="model that writes the POV pages (default: the judge model)")
+    ap.add_argument("--importance", choices=list(pov.IMPORTANCE), help="sets the brief's length (default standard)")
+    ap.add_argument("--max-minutes", type=float, help="limit for the whole run (default 20)")
     ap.add_argument(
         "--answers",
         metavar="FILE",
-        help="reuse the raw answers saved in an earlier run_panel.py result; only merge and judge calls are made",
+        help="reuse the raw answers saved in an earlier run_panel.py result; only the judge call is made",
     )
-    ap.add_argument("--max-parallel", type=int, help="model calls to run at once, 1 to 16 (default 6)")
+    ap.add_argument("--max-parallel", type=int, help="model calls to run at once, 1 to 16 (default 6, or a quarter of the answers when that is more)")
     ap.add_argument("--dry-run", action="store_true", help="print prompts, call nothing")
     ap.add_argument(
         "--allow-slot-endpoints",
@@ -608,19 +610,24 @@ def main(argv=None):
     }
     lineup = spec.get("lineup") or [{}]
     judge = spec.get("judge") or {}
-    merge = {"model": args.merge_model} if args.merge_model else spec.get("merge")
 
     try:
         gen_max_tokens, judge_max_tokens = resolve_budgets(
             args.max_tokens, args.judge_max_tokens
         )
-        pages_on, kind = pov.read_settings(spec)
-        pages_on = pages_on and not args.no_pov_pages
+        if args.importance:
+            spec["importance"] = args.importance
+        brief_on, kind, importance = pov.read_settings(spec)
+        brief_on = brief_on and not args.no_brief
         try:
-            workers = check_parallel(spec.get("max_parallel") if args.max_parallel is None else args.max_parallel)
+            workers = check_parallel(
+                spec.get("max_parallel") if args.max_parallel is None else args.max_parallel,
+                len(seats) * sum(len((s.get("moa") or {}).get("reference_models") or [s]) for s in lineup),
+            )
+            clock = Clock(spec.get("max_minutes") if args.max_minutes is None else args.max_minutes)
         except ValueError as exc:
             raise PanelError(str(exc), code="bad_arguments") from None
-    except (PanelError, pov.PageError) as exc:
+    except (PanelError, pov.BriefError) as exc:
         print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
         return 1
 
@@ -644,7 +651,7 @@ def main(argv=None):
                 extra_keys.append(parse_endpoint_key(chunk.strip()))
         check_caps(seats, lineup)
         bindings = build_bindings(defaults, extra_keys)
-        for slot in iter_slot_dicts(lineup, judge, merge):
+        for slot in iter_slot_dicts(lineup, judge):
             check_slot(
                 slot, defaults, bindings, args,
                 require_endpoint=not args.dry_run,
@@ -656,7 +663,10 @@ def main(argv=None):
         return 1
 
     voices = pov.expand_voices(lineup)
-    merge_slot, chosen_by, merge_note = pov.pick_merge(lineup, merge, judge)
+    if brief_on:
+        judge_max_tokens = judge_budget(
+            judge_max_tokens, args.judge_max_tokens is not None, len(seats) * len(voices)
+        )
     saved_answers, saved_sources, saved_mode = {}, [], None
     if args.answers:
         try:
@@ -672,32 +682,28 @@ def main(argv=None):
         if not args.answers:
             for seat in seats:
                 print(f"=== seat: {seat['name']} ===")
-                print(_seat_prompt(topic, seat, closing=pages_on)[0]["content"], end="\n\n")
-        if pages_on and len(voices) > 1:
-            blank = [{"voice": v["voice"], "model": "", "findings": "(filled in at run time)"} for v in voices]
-            for seat in seats:
-                print(f"=== POV merge: {seat['name']} ===")
-                print(pov.merge_prompt(topic, seat, blank, kind) + json_hint(pov.page_schema(kind)), end="\n\n")
+                print(_seat_prompt(topic, seat, closing=brief_on)[0]["content"], end="\n\n")
         print("=== judge (reports are filled in at run time) ===")
-        if pages_on:
-            print(pov.judge_prompt(topic, [], [], [], kind) + json_hint(pov.judge_schema(kind)))
+        if brief_on:
+            print(pov.judge_prompt(topic, seats, [], kind, importance) + json_hint(pov.judge_schema(kind)))
         else:
             print(_judge_prompt(topic, []) + JSON_HINT)
         print("=== planned calls (models, endpoints, key vars -- keys are never printed) ===")
-        calls = plan_calls(seats, lineup, voices, merge_slot, judge, pages_on=pages_on, replay=bool(args.answers))
+        calls = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers))
         for _, name, slot in calls:
             endpoint = (slot.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)"
             print(f"- {name}: model={slot.get('model') or defaults['model'] or '(none)'} endpoint={endpoint} "
                   f"key_env={slot.get('api_key_env') or defaults['api_key_env'] or '(none)'}")
-        count = {k: sum(c[0] == k for c in calls) for k in ("voice", "slot merge", "merge")}
+        count = {k: sum(c[0] == k for c in calls) for k in ("voice", "slot merge")}
         slot_merges = f" + {count['slot merge']} slot merges" if count["slot merge"] else ""
-        print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + "
-              f"{count['merge']} POV merge{'' if count['merge'] == 1 else 's'} + 1 judge")
-        print(f"Calls run {workers} at once.")
-        if count["merge"] and merge_note:
-            print(merge_note)
-        if not pages_on:
-            print(pov.PAGES_OFF_NOTE)
+        print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + 1 judge")
+        print(f"Calls run {workers} at once. The whole run stops at {clock.limit / 60:g} minutes.")
+        if brief_on:
+            one = len({pov.model_name(v["slot"].get("model") or defaults["model"]) for v in voices}) == 1
+            low, high = pov.target_words(len(seats), one, importance)
+            print(f"Brief: {low} to {high} words ({importance}).")
+        else:
+            print(pov.BRIEF_OFF_NOTE)
         if any(v["engine"] for v in voices):
             print("An outside engine counts as one call here. It makes more calls of its own.")
         if args.answers:
@@ -755,30 +761,36 @@ def main(argv=None):
                     all_sources.append(source)
 
     grounded = all_sources if retrieval_mode == "on" else None
-    reports, pages, usage, synthesis_usage = [], [], [], []
+    reports, usage, synthesis_usage = [], [], []
+    judge_timeout = max(args.timeout, JUDGE_TIMEOUT_SECONDS)
+    clock.done("retrieval")
+
+    def timed(messages, slot, max_tokens, seconds, judging=False):
+        """One call that cannot outlast its own limit or the run's."""
+        allowed = clock.allow(seconds, judge=judging)
+        return bounded(lambda: complete(messages, slot, defaults, args.temperature, max_tokens,
+                                        allowed, args, bindings), allowed + 5)
 
     def ask(pov_id, voice, messages):
         """One voice's answer: a live call, or the saved one."""
         if args.answers:
             text, model = saved_answers[(pov_id, voice["voice"])]
             return text, model, 0, "stop"
-        return complete(messages, voice["slot"], defaults, args.temperature, gen_max_tokens,
-                        args.timeout, args, bindings)
+        return timed(messages, voice["slot"], gen_max_tokens, args.timeout)
 
-    def synthesize(slot, prompt, step, number=0):
-        """One merge or judge call. Returns (parsed_or_None, text)."""
+    def ask_judge(prompt):
+        """The one judge call. Returns (parsed_or_None, text)."""
         started = time.monotonic()
-        text, model, tokens, _ = complete(
-            [{"role": "user", "content": prompt}], slot, defaults, args.temperature,
-            judge_max_tokens, args.timeout, args, bindings,
+        text, model, tokens, _ = timed(
+            [{"role": "user", "content": prompt}], judge, judge_max_tokens, judge_timeout, judging=True
         )
-        synthesis_usage.append({"step": step, "pov": number or None, "model": model, "tokens": tokens,
+        synthesis_usage.append({"step": "judge", "model": model, "tokens": tokens,
                                 "seconds": round(time.monotonic() - started, 1)})
         return parse_panel_json(text), text
 
-    # One place per answer and per page, so order never depends on who finishes first.
-    asked = [(n, seat, item) for n, seat in enumerate(seats, 1) for item in (voices if pages_on else lineup)]
-    slots, spent, made = [None] * len(asked), [None] * len(asked), [None] * len(seats)
+    # One place per answer, so order never depends on who finishes first.
+    asked = [(n, seat, item) for n, seat in enumerate(seats, 1) for item in (voices if brief_on else lineup)]
+    slots, spent = [None] * len(asked), [None] * len(asked)
 
     def record(index, answer, **extra):
         """Keep the answer first, then check it, so nothing paid for is lost."""
@@ -805,7 +817,7 @@ def main(argv=None):
         record(index, ask(f"P{number}", voice, messages), voice=voice["voice"], engine=voice["engine"])
 
     def answer_slot(index):
-        """POV pages off: one report per lineup slot, merged in prose when it is a moa slot."""
+        """Brief off: one report per lineup slot, merged in prose when it is a moa slot."""
         number, seat, slot = asked[index]
         pov_id = f"P{number}"
         messages = _seat_prompt(topic, seat, all_sources)
@@ -827,46 +839,31 @@ def main(argv=None):
         record(index, answer, voice=None if inner else members[0]["voice"],
                engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
 
-    def merge_page(number):
-        seat, pov_id = seats[number - 1], f"P{number}"
-        mine = [r for r in reports if r["pov"] == pov_id]
-        if len(mine) == 1:
-            made[number - 1] = pov.single_page(pov_id, seat, mine[0])
-            return
-        hidden = {}
-        parsed, _ = synthesize(
-            merge_slot,
-            pov.merge_prompt(topic, seat, mine, kind, grounded, hidden) + json_hint(pov.page_schema(kind)),
-            "merge", number,
-        )
-        made[number - 1] = pov.build_page(parsed, pov_id, seat, mine, kind, grounded, hidden)
-
+    documents = {}
     try:
-        job = answer_voice if pages_on else answer_slot
+        job = answer_voice if brief_on else answer_slot
         try:
             run_jobs([lambda i=i: job(i) for i in range(len(asked))], workers)
         finally:
             reports.extend(filter(None, slots))
             usage.extend(filter(None, spent))
-        if pages_on:
-            try:
-                run_jobs([lambda n=n: merge_page(n) for n in range(1, len(seats) + 1)], workers)
-            finally:
-                pages.extend(filter(None, made))
-                synthesis_usage.sort(key=lambda u: u["pov"] or 0)
+            clock.done("answers")
         hidden = {}
-        if pages_on:
-            prompt = pov.judge_prompt(topic, seats, pages, reports, kind, grounded, hidden)
+        if brief_on:
+            prompt = pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden)
             prompt += json_hint(pov.judge_schema(kind))
         else:
             prompt = _judge_prompt(topic, reports, grounded) + JSON_HINT
-        panel = finish_panel(
-            *synthesize(judge, prompt, "judge"), pages if pages_on else None, kind, grounded, hidden
+        reply = ask_judge(prompt)
+        clock.done("judge")
+        panel = finish_panel(*reply, topic, seats, reports, kind, grounded, hidden, brief_on)
+        planned = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers))
+        stem = os.path.splitext(args.out)[0] if args.out else ""
+        documents = pov.finish(
+            topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
+            appendix_name=os.path.basename(f"{stem}-appendix.md") if stem else "",
+            timing=clock.report(), calls=len(planned), notes=[pov.quotes_note(reports)],
         )
-        merges = [u for u in synthesis_usage if u["step"] == "merge"]
-        merge_note = merge_note if merges else ""
-        report = pov.render_report(topic, panel, pages if pages_on else None, kind,
-                                   " ".join(filter(None, [merge_note, pov.quotes_note(reports)])), grounded, reports)
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
         print(
@@ -877,7 +874,7 @@ def main(argv=None):
                     "code": code,
                     "topic": topic,
                     "seat_reports": reports,
-                    "pov_pages": pages,
+                    "timing": clock.report(),
                     "retrieval": {"mode": retrieval_mode, "sources": [s.to_dict() for s in all_sources]},
                 },
                 indent=2,
@@ -888,13 +885,14 @@ def main(argv=None):
 
     result = {
         "success": True,
-        "report": report,
+        "report": documents["report"],
+        **({"brief_path": f"{stem}-brief.md", "appendix_path": f"{stem}-appendix.md"}
+           if stem else {"appendix": documents["appendix"]}),
+        "warnings": documents["warnings"],
+        **{k: documents[k] for k in ("length", "accounting") if k in documents},
+        "timing": clock.report(),
         "topic": topic,
         "panel": panel,
-        **({"pov_pages": pages,
-            "merge": {"model": merges[0]["model"] if merges else None,
-                      "chosen_by": chosen_by if merges else None,
-                      "note": merge_note}} if pages_on else {}),
         "seat_reports": reports,  # raw reports, so you can validate before trusting the verdict
         "usage": usage,
         "synthesis_usage": synthesis_usage,
@@ -909,7 +907,10 @@ def main(argv=None):
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(output + "\n")
-        print(f"Wrote {args.out}\n")
+        for key, path in (("report", result["brief_path"]), ("appendix", result["appendix_path"])):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(documents[key])
+        print(f"Wrote {args.out}, {result['brief_path']} and {result['appendix_path']}\n")
         print(result["report"])
     else:
         print(output)
