@@ -43,23 +43,23 @@ Past ~4 seats, use mode 2 or 3.
 
 Per-seat fanout mapping: MoA reference models are the seat's brain trust (lineups may differ
 per seat: shop-floor models for the associate, systems models for engineering). The MoA
-aggregator synthesizes inside the engine, so STORM sees one voice. STORM's own merge writes
-the POV page across voices. The panel judge synthesizes across POVs.
+aggregator synthesizes inside the engine, so STORM sees one voice. The panel judge reads every
+voice from every POV in one call.
 
 **Nested fanout.** Mode 3 can fan out twice. The outer fanout is seats x lineup slots. A
 slot may itself be a Fusion or MoA call, which fans out again to its own models and merges
 them before returning one answer. That answer is one voice, and its inner dissent is not
 visible. Calls per run: seats x slots x inner models, plus one inner merge per engine slot,
-plus one POV merge per seat with more than one voice, plus the judge. Hermes MoA allows one inner level only (a preset's
+plus the judge. Hermes MoA allows one inner level only (a preset's
 aggregator cannot be another MoA preset). A MoA preset as a slot
 (`provider: moa`) is unverified on the plugin path, so list the preset's
 reference models as separate slots.
 
 A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so each reference
-model is its own voice on the POV page and nothing is hidden. Its aggregator is only used with
-POV pages off. The Hermes tool refuses a `moa` block when pages are off.
+model is its own voice and nothing is hidden. Its aggregator is only used with the brief off. The
+Hermes tool refuses a `moa` block when the brief is off.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 
@@ -85,79 +85,102 @@ shortcut ("greenlight", "go") proceeds as proposed.
    red-herring check, missing-seat check, unresolved-contradiction check. Findings go to
    the human. Then final polish.
 
-## POV pages
+## The decision brief
 
-Goal: when several models answer from one POV, no objection disappears before the human
-reads the report. Code lives in `pov_pages.py` and is shared by both paths.
+Goal: a brief that scales with the run, with no dissent lost on the way. Code lives in `brief.py`
+and is shared by both paths.
 
-**Voices.** Every model that answers for a seat is a voice, labeled Voice A, Voice B, and so
-on in lineup order. The merge and judge prompts carry labels only. Model IDs that a voice
-writes are swapped for placeholders in those prompts, unless the question names that model, and
-code puts the original words back in the replies. Two
-slots with the same model are two voices.
+**Answers.** Every model that answers for a seat is a voice. `P2-C` is the third voice's answer
+from the second point of view. The judge sees those IDs, never model names. Model names that an
+answer mentions are swapped for placeholders, unless the question names that model, and code puts
+the original words back. Two slots with the same model are two voices.
 
-**Merge.** One call per seat with more than one voice. It returns positions, recommendation,
-pros and cons (or findings and weak spots), and dissent. Code assigns dissent IDs: `P2-B1` is
-POV 2, Voice B, first objection. A claim with no valid `[S#]` marker is marked unverified by
-code, whatever the merge wrote.
+**One judge call.** It reads every answer in full and returns the whole brief: the answer
+(recommendation, confidence, what the human decides), an account of every answer, pros and cons (or
+findings and weak spots), one section per POV, conflicts between POVs, and unknowns. There is no
+merge call. A claim with no valid `[S#]` marker is marked unverified by code.
 
-**Judge.** Reads the pages, or the raw answer for a POV with one voice. Same order. It
-returns `carried_dissent` (IDs) and `pov_dissent` (POVs that disagree with its
-recommendation, which get IDs like `P3-POV1`). Code restores the original dissent text by ID.
+**Positions.** Each answer is compared with the judge's recommendation, not with the topic:
+
+- `agrees`: the recommendation already does everything it insists on.
+- `agrees_with_conditions`: same direction, but it insists on something the recommendation leaves out.
+- `disagrees`: it would do something else.
+
+**Quotes.** The judge picks one or two sentences per answer. Code finds each in the saved answer
+(case, markup, quote marks, dashes and `[S#]` markers may differ, words may not), and prints the
+whole sentence from the answer, not the judge's copy. A sentence over 60 words is cut at a semicolon
+and marked. The model's own `BOTTOM LINE:` is always printed first. A quote that is not found is left
+out and listed in `warnings`.
+
+**What goes where.** Dissent marked `changes_decision` is quoted in the brief. Every other
+disagreement or condition is named in the brief and quoted in the appendix. Every `OBJECTIONS:` line
+is copied to the appendix by code, whatever position the judge gave that answer. An answer counted as
+agreeing that wrote no objections line is named in the brief.
+
+**Length.** Several models: 400 + 200 words per POV at the low end, 375 per POV at the high end
+(at least 300 above the low end). One model: half the low end, and 200 + 200 per POV at the high end.
+`quick` is 0.6 of that and `deep` is 1.5. A second model adds a disagreement section; a third or
+fourth adds nothing. Over the target, or an Answer section of 150 words or more, is a warning.
 
 **Stops the run** (code in the result):
 
 | Code | Cause |
 |---|---|
-| `missing_voice`, `unknown_voice`, `duplicate_voice` | positions do not list each voice exactly once |
-| `missing_dissent` | a voice or POV disagreed with no dissent entry |
-| `empty_dissent` | a dissent entry has no alternative or no reason |
-| `missing_pov`, `unknown_pov`, `duplicate_pov` | the judge's positions do not list each POV exactly once |
-| `dropped_dissent`, `unknown_dissent` | the judge's IDs do not match the pages |
-| `citation_mismatch` | a page or verdict fails the marker, URL or quote check |
-| `invalid_page`, `invalid_judge_json` | the reply is not a usable page or verdict, or repeats a JSON key |
+| `missing_answer`, `unknown_answer`, `duplicate_answer` | the judge did not account for each answer exactly once |
+| `missing_pov`, `unknown_pov`, `duplicate_pov` | not exactly one section per POV, or a conflict names an unknown POV |
+| `quote_mismatch` | a dissent's quotes are not in its answer, and it has no closing line to show instead |
+| `false_consensus` | one model gave every answer and the judge wrote consensus or unanimous |
+| `citation_mismatch` | an answer or the judge's own text fails the marker, URL or quote check |
+| `invalid_brief`, `invalid_judge_json` | the reply is not a usable brief, or repeats a JSON key |
+| `run_timeout` | the run reached `max_minutes` |
 
-A stopped run still returns every complete raw answer and finished page. An answer that failed
-the citation check is marked `rejected`. An answer cut off by its token limit is not kept. Save the JSON from
-`run_panel.py` and pass it back with `--answers` to retry the merge and judge without paying again,
-once every voice has answered.
+A stopped run still returns every complete raw answer. An answer that failed the citation check is
+marked `rejected`. An answer cut off by its token limit is not kept. Save the JSON from
+`run_panel.py` and pass it back with `--answers` to retry the judge without paying for the answers
+again, once every voice has answered.
 
-**What code cannot check.** Whether the merge model read a voice correctly. The backstop is
-each voice's own closing `OBJECTIONS:` line, copied to the report word for word and turned
-into a dissent entry if the merge listed none for that voice. A voice that skips the line is
-named, and its whole answer is quoted at the end of the report. What is left: a voice that
-writes "none" while objecting in its body, and a merge that misses it.
+**What code cannot check.** Whether the judge put an answer in the right group, or fairly summed up a
+POV. What limits the damage: the model's own closing line is printed beside every quoted dissent,
+every disagreement is named in the brief, and the appendix holds every objection and every answer.
+If the judge names an answer in its own prose, the brief says to trust the quotes.
 
-**One voice.** One model: "one model, no dissent possible." Outside engine: one voice, inner
-dissent not visible. Neither is ever reported as agreement. If that voice stated an objection,
-it gets an ID like any other. If the judge answers such a run in
-the old format, the run is accepted and the report says POV disagreement was not checked.
+**One model.** The brief says agreement is one model repeating itself, and reports where the POVs
+conflict. It is never called consensus. An outside engine is one voice, inner dissent not visible.
+A judge that replies in the old format is accepted only with one answer per POV, none objecting,
+and at least one seat report per answer. The report then says disagreement was not checked.
 
-**Swapped models.** Hermes can answer with a fallback model after an error. That answer is thrown
-away. A slot, the merge and the judge can each list `backups`: the same model through other
-providers, tried in order when a call fails, stalls past `timeout` (300 seconds), or comes back
-from a different model. If every route fails the run stops with `model_swapped`,
-`call_timeout` or `model_unavailable`. A date stamp after the same name is not a swap. Outside
-engines are exempt, because they choose their own models. `run_panel.py` calls your endpoint
-directly and does not check which model a router used.
+**Files.** The Hermes tool saves the brief and the appendix in the profile's plugin data folder, under
+`runs`, and returns `brief_path` and `appendix_path`. If they cannot be saved, the appendix comes back
+in the result. `run_panel.py --out NAME.json` writes `NAME-brief.md` and `NAME-appendix.md` beside it.
 
-**Speed.** All answers run together, then all merges, then the judge, `max_parallel` at a time
-(default 6). After a failure, calls still waiting are not started.
+**Swapped and stalled models.** Hermes can answer with a fallback model after an error. That answer is
+thrown away. A slot and the judge can each list `backups`: the same model through other providers,
+tried in order when a call fails, stalls, or comes back from a different model. With no backups, a
+stalled or swapped call is tried once more on the same provider. Each extra try is listed in
+`attempts` and counted. If every route fails the run stops with `model_swapped`, `call_timeout` or
+`model_unavailable`. A date stamp after the same name is not a swap. Outside engines are exempt,
+because they choose their own models. `run_panel.py` calls your endpoint directly and does not check
+which model a router used.
 
-**Quotes that do not check out.** In a voice's answer, code takes the quote marks off and changes
-no word. A phrase pinned on a source that does not contain it is tagged `(unverified)`, and the
-merge and judge see that tag. The original is kept in `original`, the phrases in `failed_quotes`,
-and the report gives the count. No model is asked to rewrite an answer, because a rewrite can
-drop an objection. An invented source or URL still stops the run, and so does a bad quote in a
-POV page or the verdict.
+**Time.** The whole run has one limit, `max_minutes` (default 20). A quarter of it is kept back for the
+judge. An answer gets `timeout` seconds (300 in Hermes, 180 in `run_panel.py`) and the judge at least 600.
+Answers run `max_parallel` at a time (default 6, or a quarter of the answers when that is more, up to
+16). `timing` in the result has the seconds for retrieval, answers, judge and total. After a failure,
+calls still waiting are not started.
 
-**Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt
-unchanged, and the report says dissent was not checked.
+**Quotes from sources that do not check out.** In a voice's answer, code takes the quote marks off and
+changes no word. A phrase pinned on a source that does not contain it is tagged `(unverified)`, and the
+judge sees that tag. The original is kept in `original`, the phrases in `failed_quotes`, and the
+appendix gives the count. An invented source or URL still stops the run, and so does a bad quote in the
+judge's own text.
+
+**Off switch.** `brief: false` or `--no-brief` restores the older judge prompt unchanged, and the report
+says dissent was not checked.
 
 ## Judge rules (the piece Stanford lacks)
 
 - The judge **recommends, the human decides.** The judge never closes a contested call.
-- Every dissent ID is carried forward. The judge never softens, rebuts or rules on a dissent.
+- Every answer is accounted for. Dissent is quoted, never paraphrased, softened or ruled on.
 - Contradictions are reported with weights (which seats, what evidence), never averaged away.
 - Anything neither sourced nor human-confirmed stays `unverified` in the final document.
 - Ties and value judgments route to the human with the trade stated plainly.

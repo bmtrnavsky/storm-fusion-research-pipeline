@@ -43,7 +43,7 @@ MoA (presets under the top-level `moa` key, used as `provider: moa` with the pre
 model lineup per run. Never invent a default lineup. A slot can itself be a Fusion or MoA
 call, which nests the fanout (seats x slots x inner models), so size the cost first.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
 
 One-time operator setup for per-call model picks (consent-gated, fail-closed without it):
 
@@ -93,9 +93,10 @@ GREENLIGHT shortcut: "greenlight" or "go" runs the cast as written.
 Mode 1: one model interviews each seat sequentially. Mode 2: one `delegate_task` subagent
 per seat, parallel, each briefed with its seat card only. Mode 3: call `storm_run_panel`
 with the topic, the seat cards, and the human-chosen lineup; each seat fans out across
-the lineup, one merge call turns each seat's answers into a POV page, and the tool returns
-the report, the pages and every raw answer in one round trip. Ask the human for a merge model
-(`merge`); with none, the judge model merges and the report says so. Set `question_type` to
+the lineup, then one judge call reads every answer and writes a decision brief. The tool returns
+the brief, the path of an appendix file, and every raw answer in one round trip. Set `importance`
+to `quick`, `standard` or `deep` from what the decision is worth, and ask the human if you cannot
+tell. Set `question_type` to
 `research` for a pure research question. Mark any other engine that merges internally with
 `engine: true`. Ask the human for a backup provider per model and pass it as `backups` on the
 slot (same model, other provider). If the run stops on `model_swapped`, `call_timeout` or
@@ -114,13 +115,14 @@ factual claim without a real source is marked `unverified`. Fabrication ends the
 
 ### 3. Human validation (human gate 2)
 
-Mode 3: show the tool's `report` field word for word before anything else. It reads
-recommendation, pros and cons, then who disagreed and why. Never summarize, reorder or trim
-the dissent, and never call a single-model POV "agreement". If the run stopped, say so, give
-the code, and do not write a recommendation from the partial answers. Never use an answer marked `rejected`.
+Mode 3: show the tool's `report` field word for word before anything else. It reads answer,
+pros and cons, points of view, who disagreed and why, then what nobody knows. Never summarize,
+reorder or trim the dissent, and never call one model agreeing with itself consensus. Then point to
+`appendix_path`, and pass on anything in `warnings`. If the run stopped, say so, give the code, and do
+not write a recommendation from the partial answers. Never use an answer marked `rejected`.
 
-Present the POV pages (or seat reports in modes 1 and 2) pre-curation: "the panel concluded X, does this track, what is
-missing, what is wrong." Only validated findings proceed. Claims neither sourced nor
+Present the brief with its appendix (or the seat reports in modes 1 and 2) pre-curation: "the panel
+concluded X, does this track, what is missing, what is wrong." Only validated findings proceed. Claims neither sourced nor
 human-confirmed stay `unverified`.
 
 ### 4. Outline
@@ -138,8 +140,8 @@ unresolved contradictions. Findings go to the human for fixes or direction. Then
 
 ### Judge rules
 
-The judge recommends, the human decides. In mode 3 the judge must carry every dissent ID; code
-restores the original wording and stops the run if one is missing. Contradictions ship with weights (which seats,
+The judge recommends, the human decides. In mode 3 the judge must account for every
+answer; code quotes the model's own words and stops the run if one is missing. Contradictions ship with weights (which seats,
 what evidence), never averaged away. Ties and value calls route to the human with the
 trade stated plainly.
 

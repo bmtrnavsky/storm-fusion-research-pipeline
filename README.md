@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-533%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-593%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -16,9 +16,9 @@ you see the report, the built-in citation verifier checks every marker, URL, and
 quoted passage against those sources, at the quote level. A seat that fails the
 check stops the run. You decide what it means.
 
-When several models answer from one point of view, no objection may disappear before you
-read the report. You read the recommendation, then pros and cons, then who disagreed and
-why. The run stops if a voice or a listed dissent goes missing on the way.
+One judge call reads every answer and writes a decision brief you can read in a few minutes:
+the answer, pros and cons, each point of view, who disagreed and why, and what nobody knows.
+Code prints dissent in the model's own words and stops the run if any answer goes missing.
 
 Inspired by: Shao et al., NAACL 2024, "Assisting in Writing Wikipedia-like Articles
 from Scratch with Large Language Models". This is not a STORM implementation.
@@ -128,56 +128,74 @@ every mismatch, and the run fails closed instead of handing you the report. The 
 holds precision and recall at 1.0 on a closed labeled ledger plus an independent
 held-out set from another domain.
 
-## POV pages: dissent that survives
+## The decision brief
 
-Each seat is one point of view (POV). When more than one model answers from it, one extra
-call merges the answers into a page, in this order:
+Each seat is one point of view (POV), and each model that answers from it is one voice. One
+judge call reads every answer in full, without model names, and writes the brief. The order
+never changes:
 
-1. **Positions.** Every voice, agreed or disagreed, with a one-line reason.
-2. **Recommendation.** One or two sentences.
-3. **Pros and cons.** Each with its `[S#]` source, or marked unverified. Research questions
-   (`"question_type": "research"`) get findings and weak spots instead.
-4. **Dissent.** An ID, the voice, what it would do instead, and why.
+1. **Answer.** Recommendation, confidence, and what only you can decide. Under 150 words.
+2. **Pros and cons** that could change the decision, each with its source or marked unverified.
+   Research questions (`"question_type": "research"`) get findings and weak spots instead.
+3. **One section per POV**, with where each model stood: agrees, agrees with conditions, or
+   disagrees.
+4. **Who disagreed and why.** The model's own closing line, plus the sentence with its strongest
+   reason.
+5. **What we don't know**, and what would settle it.
 
-The merge model sees "Voice A, Voice B", never model names, and code maps the names back.
-The judge reads the pages and uses the same order. It returns the dissent IDs, and code puts
-the original dissent text in the report, so the judge cannot reword it.
+Full answers, every objection and the sources go in a separate appendix file.
 
-The run stops if a voice is missing or unknown, if a voice disagreed with no dissent entry,
-if the judge drops a dissent ID, or if a page fails the citation and quote checks.
+**Length follows the question, not the number of models.** `importance` is `quick`, `standard`
+or `deep`. Going over the target is a warning, never a stop.
 
-**The limit.** Code can prove every voice is accounted for. It cannot prove the merge model
-read a voice correctly. So each voice also closes with its own `OBJECTIONS:` line. Code
-copies that line into the report word for word, and adds a dissent entry when the merge
-listed none for that voice. If a voice skips the line, the report names it and quotes its
-whole answer at the end. If a voice writes "none" while objecting in its body, only the merge
-can catch it. Every raw answer is saved in `seat_reports`.
+| Panel | Quick | Standard | Deep |
+|---|---|---|---|
+| 3 POV, one model | 300 to 500 words | 500 to 800 | 750 to 1,200 |
+| 4 POV, several models | 700 to 900 | 1,200 to 1,500 | 1,800 to 2,250 |
+| 8 POV, several models | 1,200 to 1,800 | 2,000 to 3,000 | 3,000 to 4,500 |
+| 12 POV, several models | 1,700 to 2,700 | 2,800 to 4,500 | 4,200 to 6,750 |
 
-A POV with one model reports "one model, no dissent possible." If that voice stated an
-objection, it still gets an ID and the judge must carry it. An outside engine that merges
-internally (OpenRouter Fusion, a Hermes MoA preset, or any slot marked `"engine": true`)
-counts as one voice, labeled, with its inner dissent not visible.
+**Dissent is quoted, not paraphrased.** Code looks for each quote in the saved answer and shows
+the whole sentence, so a quote cannot lose the "not" in front of it. A quote that is not there is
+left out, and the model's own closing line is shown instead. Dissent the judge thinks could change
+the decision is quoted in the brief. Every other disagreement is named there and quoted in the
+appendix.
+
+**The run stops** if any answer is missing, unknown or counted twice, or if the judge's own text
+fails the citation and quote checks.
+
+**One model is not a consensus.** When one model gives every answer, the brief reports where its
+points of view conflict, and the run stops if the judge calls that consensus. An outside engine
+that merges internally (OpenRouter Fusion, a Hermes MoA preset, or a slot marked
+`"engine": true`) is one voice, with its inner dissent not visible.
+
+**The limit.** Code proves every answer was counted and every quote is real. It cannot prove the
+judge put an answer in the right group. So each model also closes with its own `OBJECTIONS:` line,
+and code copies every one into the appendix, including those from answers marked "agrees".
 
 | Setting | Panel file or tool argument | `run_panel.py` flag |
 |---|---|---|
-| Turn pages off | `"pov_pages": false` | `--no-pov-pages` |
-| Pick the merge model | `"merge": {"model": "<id>"}` | `--merge-model <id>` |
-| Backup provider for a model | `"backups": [{"provider": "...", "model": "..."}]` on a slot | Hermes tool only |
+| Length | `"importance": "standard"` | `--importance standard` |
+| Limit for the whole run | `"max_minutes": 20` | `--max-minutes 20` |
 | Calls to run at once | `"max_parallel": 6` | `--max-parallel 6` |
 | Research question | `"question_type": "research"` | panel file only |
+| Backup provider for a model | `"backups": [{"provider": "...", "model": "..."}]` on a slot | Hermes tool only |
+| Turn the brief off | `"brief": false` | `--no-brief` |
 
-With no merge model set, the judge model does the merging and the report says so.
+The result reports the time for each stage, the word count and the number of calls. With no
+`max_parallel`, a big panel runs a quarter of its answers at once, up to 16.
 
 **The models you pick are the models that answer.** Hermes can fall back to another model when
-one fails. STORM throws that answer away, tries the backup provider you listed for the same
-model, and stops if none works.
+one fails. STORM throws that answer away and tries the backup provider you listed for the same
+model. With no backup, a stalled or swapped call is tried once more, then the run stops.
 
-A quote that is not in its source no longer stops the run by itself. Code takes off the quote
-marks, tags it `(unverified)`, and changes no other word. An invented source still stops the run.
+A quote in a model's answer that is not in its source no longer stops the run by itself. Code
+takes off the quote marks, tags it `(unverified)`, and changes no other word. An invented source
+still stops the run.
 
-`evals/planted_dissent.py` measures this: ten cases with one planted objection each, the same
-answers through the old path and the new one, and a blind packet for a grader. Results are
-not published here until the live runs are done.
+`evals/planted_dissent.py` tests dissent on real models: ten cases with one planted objection
+each, the same answers through the old path and the new one, and a blind packet for a grader. It
+has not been run on real models yet.
 
 ## The three modes
 
@@ -205,7 +223,7 @@ flowchart LR
 
 In mode 3 a lineup slot can itself be a Fusion or MoA call, so the fanout nests: each seat
 fans out across the lineup, and each slot can fan out again inside the engine. The engine is
-one voice on the POV page. Cap: 12
+one voice in the brief. Cap: 12
 seats x 4 slots per run; `--dry-run` prints the plan and the call count. See
 `PANEL-SPEC.md` for the cost math.
 
@@ -225,8 +243,8 @@ From there, size to the importance of the call:
 
 More POV adds angles. More models adds independence. Keep the judge on a different
 model from the seats when you can: a family grading its own output tends to agree
-with it. Cost is seats x models calls, plus one merge per seat with more than one voice,
-plus one judge. 4 POV x 4 models is 16 + 4 + 1 = 21 calls. `--dry-run` prints the count.
+with it. Cost is seats x models calls, plus one judge. 4 POV x 4 models is 16 + 1 = 17 calls,
+and the largest panel, 12 x 4, is 49. `--dry-run` prints the count.
 You approve or amend the cast.
 
 ## Architecture
@@ -243,15 +261,15 @@ flowchart TD
     S2 --> F2{Fanout}
     S3 --> F3{Fanout}
     SN --> FN{Fanout}
-    F1 --> R1[POV page<br/>answers verified,<br/>dissent kept]
-    F2 --> R2[POV page<br/>answers verified,<br/>dissent kept]
-    F3 --> R3[POV page<br/>answers verified,<br/>dissent kept]
-    FN --> RN[POV page<br/>answers verified,<br/>dissent kept]
+    F1 --> R1[Answers<br/>verified,<br/>saved whole]
+    F2 --> R2[Answers<br/>verified,<br/>saved whole]
+    F3 --> R3[Answers<br/>verified,<br/>saved whole]
+    FN --> RN[Answers<br/>verified,<br/>saved whole]
     R1 --> HV((Human<br/>validation))
     R2 --> HV
     R3 --> HV
     RN --> HV
-    HV --> J[Judge<br/>recommends]
+    HV --> J[Judge<br/>writes the brief,<br/>recommends]
     J --> HD((Human<br/>decides))
     HD --> M[Moderator<br/>audit]
     M --> OUT([Report])
@@ -264,10 +282,11 @@ Green nodes are human gates. The judge recommends, you decide, the moderator aud
 
 ## How it works
 
-Cast -> retrieve -> interview -> POV pages -> validation -> outline -> draft writing -> moderator
-audit. Four gates stay with you: cast, validation, verdict, audit. The judge recommends
-and carries every dissent forward; you make the call. The diagram shows the method. In mode 3
-one tool call runs seats, pages and judge together, so you validate the pages when it returns.
+Cast -> retrieve -> interview -> validation -> decision brief -> outline -> draft writing ->
+moderator audit. Four gates stay with you: cast, validation, verdict, audit. The judge recommends
+and accounts for every answer; you make the call. The diagram shows the method. In mode 3 one tool
+call runs the seats and the judge together, so you validate the answers in the appendix when it
+returns.
 
 ## Run it without Hermes
 
@@ -320,7 +339,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (533 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (593 passed)._
 
 ## Built by
 

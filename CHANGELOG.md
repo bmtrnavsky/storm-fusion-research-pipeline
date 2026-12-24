@@ -4,45 +4,51 @@ All notable changes to this project. Newest first.
 
 ## 0.7.0 (proposed, not released)
 
-**POV pages: no objection disappears before you read the report.** Minor version, because new
-runs make extra calls by default and the judge prompt changed. Panel files, tool arguments and
-result fields from 0.6 still work.
+**The decision brief.** Minor version, because the judge prompt and the default report changed. Panel
+files, tool arguments and result fields from 0.6 still work.
 
-- When more than one model answers from a seat, one merge call writes a POV page: positions,
-  recommendation, pros and cons, dissent. Research questions get findings and weak spots. Both
-  paths use the same code, `pov_pages.py`.
-- The merge and judge see "Voice A, Voice B". Code maps model names back afterward.
-- The judge reads the pages, carries every dissent ID, and adds any POV that disagrees with it.
-  Code restores the original dissent wording.
-- The run stops on a missing, unknown or repeated voice, a disagreement with no dissent entry,
-  an empty dissent, a dropped dissent ID, or a page that fails the citation and quote checks.
-- Every voice is asked to close with its own `OBJECTIONS:` line. Code copies it to the report,
-  and adds a dissent entry when the merge listed none for that voice. A voice that skips the
-  line is named, and its whole answer is quoted in the report.
-- A judge or merge reply that repeats a JSON key is refused, on both paths.
-- New `report` field, readable text in the order recommendation, pros and cons, dissent.
-  `run_panel.py --out` prints it.
-- One model in a seat reports "one model, no dissent possible." Fusion, Hermes MoA presets and
-  slots marked `engine: true` count as one voice with inner dissent not visible.
-- Settings: `pov_pages`, `merge`, `question_type`, `--no-pov-pages`, `--merge-model`.
+- One judge call reads every answer and writes the whole brief, always in this order: answer, pros and
+  cons, one section per point of view, who disagreed and why, what nobody knows. Both paths use the
+  same code, `brief.py`. The call count is seats x models + 1, the same as 0.6.
+- Every answer is marked agrees, agrees with conditions, or disagrees. The run stops if one is missing,
+  unknown or counted twice.
+- Dissent is quoted, never paraphrased. Code finds each quote in the saved answer and prints the whole
+  sentence, after the model's own closing line. Dissent that could change the decision is in the brief.
+  The rest is named there and quoted in the appendix.
+- With one model, the brief reports where the points of view conflict. Calling that consensus stops the
+  run. Fusion, Hermes MoA presets and slots marked `engine: true` count as one voice with inner dissent
+  not visible.
+- `importance` (`quick`, `standard`, `deep`) and the number of points of view set the length. Over the
+  target is a warning.
+- Full answers, every objection and the sources go in an appendix file. The Hermes tool saves it in the
+  profile's plugin data folder. `run_panel.py --out` writes it beside the result.
+- One time limit for the whole run, `max_minutes` (default 20). The result has the time per stage, the
+  word count and the calls.
+- Every voice closes with its own `BOTTOM LINE:` and `OBJECTIONS:` lines.
+- Research questions (`question_type: research`) get findings and weak spots.
+- New settings: `brief`, `importance`, `max_minutes`, `max_parallel`, `question_type`, `backups`, `engine`,
+  and flags `--no-brief`, `--importance`, `--max-minutes`, `--max-parallel`, `--answers`.
+- New result fields: `report`, `brief_path`, `appendix_path` or `appendix`, `length`, `accounting`,
+  `timing`, `warnings`, `attempts`, `topic`, `synthesis_usage`, and `pov`, `voice`, `engine` on each seat
+  report. Failed runs keep every complete answer, and mark one that failed the citation check `rejected`.
 - `run_panel.py --answers FILE` replays raw answers saved by `run_panel.py`.
-- `--dry-run` counts merge calls and prints one total. That line changed from "Calls this run"
-  to "Total calls".
-- New result fields: `pov_pages`, `merge`, `topic`, `synthesis_usage` (merge and judge tokens
-  and seconds), and `pov`, `voice`, `engine` on each seat report. Failed runs keep every complete
-  answer, and mark one that failed the citation check `rejected`.
+- `--dry-run` prints one total, the time limit and the length target. That line changed from "Calls this
+  run" to "Total calls".
+- The default judge budget grows by 1,024 tokens for each answer after the fourth.
 - Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
   after paying for the calls. Its reference models are now voices, and their answers are saved.
-- Fixed: Hermes gives a plugin call 30 seconds by default, too short for reasoning models. The
-  tool now asks for 300 (`timeout` changes it).
-- Hermes may fall back to another model on an error. That answer is now thrown away. Slots can
-  list `backups`, the same model through other providers. If none works, the run stops.
-- Calls run side by side: all answers, then all merges, then the judge. `max_parallel` and
-  `--max-parallel` set the limit (default 6).
-- Changed: a quote in a seat answer that is not in its source used to stop the run. Code now takes
-  the quote marks off, tags it `(unverified)` when it was pinned on a source, and changes no other
-  word. Invented sources, URLs and missing citations still stop the run, and so does a bad quote
-  in a POV page or the verdict.
+- Fixed: Hermes gives a plugin call 30 seconds by default, too short for reasoning models. The tool now
+  asks for 300 (`timeout` changes it), and 600 for the judge.
+- Hermes may fall back to another model on an error. That answer is now thrown away. Slots can list
+  `backups`, the same model through other providers. With none, a stalled or swapped call is tried once
+  more, then the run stops.
+- Answers run side by side. `max_parallel` sets the limit (default 6, or a quarter of the answers when
+  that is more, up to 16).
+- Changed: a quote in a seat answer that is not in its source used to stop the run. Code now takes the
+  quote marks off, tags it `(unverified)` when it was pinned on a source, and changes no other word.
+  Invented sources, URLs and missing citations still stop the run, and so does a bad quote in the
+  judge's own text.
+- Changed: a judge reply that repeats a JSON key is refused, on both paths.
 - Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.
 - README: the two example commands used a `--panel` flag that does not exist.
 - `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.

@@ -73,22 +73,17 @@ the human with the trade stated plainly.
 
 You make the call.
 
-If you ran the same seat in more than one model, merge that seat before you judge. Label the
-answers Voice A, Voice B, leave the model names out, and paste:
+If you ran more than one model, label every answer (P1-A is the first model's answer from the first
+seat), leave the model names out, and add this to the judge prompt:
 
 ```
-You are merging several answers given from one point of view: <seat name>.
-Topic: <your question>
-
-<paste each answer under its Voice label>
-
-Give, in this order: positions (every voice, agreed or disagreed, one-line reason);
-recommendation (one or two sentences); pros and cons, each with its source or marked
-unverified; dissent (the voice, what it would do instead, and why). Do not soften a dissent,
-rebut it, or say who was right.
+Compare each answer with your recommendation. List every answer once: agrees, agrees with
+conditions, or disagrees, with one full sentence copied exactly from it. Do not paraphrase a
+position, rebut it, or say who was right.
 ```
 
-Check that every voice is there. In this path you are the one who stops the run.
+Check that every answer is there and that each quote is really in it. In this path you are the one
+who stops the run.
 
 **Step 5. Audit (gate 4).** Before you write anything up, paste the draft into a fresh chat:
 
@@ -123,9 +118,8 @@ Python standard library.
 }
 ```
 
-Every seat runs across every model in `lineup`. Each seat with more than one voice is merged
-into a POV page, then the judge reads the pages. Use the model
-IDs your provider documents.
+Every seat runs across every model in `lineup`, then one judge call reads every answer. Use the
+model IDs your provider documents.
 
 **2. Point it at an endpoint and run it.**
 
@@ -138,38 +132,39 @@ Any provider that speaks the OpenAI chat-completions format works, including hos
 routers and local servers. Local servers usually need no key, and the script then sends no
 auth header.
 
-With `--out` the script saves the JSON and prints the readable report: recommendation, pros and
-cons, dissent, then the detail. Without it, the JSON goes to the screen and the same text is in
-its `report` field.
+With `--out result.json` the script saves the JSON, writes `result-brief.md` and
+`result-appendix.md` beside it, and prints the brief. Without it, the JSON goes to the screen with
+the brief in `report` and the appendix in `appendix`.
 
-**POV pages.** On by default. Settings go in the panel file, and two have flags:
+**The decision brief.** On by default. Settings go in the panel file, and most have flags:
 
 ```json
-{"merge": {"model": "<merge-model>"}, "question_type": "decision", "pov_pages": true}
+{"importance": "standard", "question_type": "decision", "max_minutes": 20, "brief": true}
 ```
 
-- `--merge-model <id>` picks the merge model. With none set, the judge model merges and the
-  report says so.
-- `--no-pov-pages` sends raw answers straight to the judge, with no dissent check.
+- `--importance quick|standard|deep` sets the length. Over the target is a warning, not a stop.
+- `--max-minutes N` limits the whole run (default 20). Answers already paid for are kept.
+- `--no-brief` returns the judge's free-form synthesis, with no dissent check.
 - `"question_type": "research"` reports findings and weak spots in place of pros and cons.
 - `"engine": true` on a slot marks an endpoint that merges several models internally. It
   counts as one voice. OpenRouter Fusion is detected without it.
-- `--max-parallel N` sets how many calls run at once (default 6). Lower it if your provider
+- `--max-parallel N` sets how many calls run at once (default 6, or a quarter of the
+  answers when that is more, up to 16). Lower it if your provider
   returns rate-limit errors.
 - With retrieval on, a quote that is not in its source loses its quote marks and is tagged
   `(unverified)`. An invented source still stops the run.
-- `--answers result.json` reuses the raw answers from an earlier `run_panel.py` result, so only the merge and
-  judge calls are made. The topic, seats and lineup have to match.
+- `--answers result.json` reuses the raw answers from an earlier `run_panel.py` result, so only the judge
+  call is made. The topic, seats and lineup have to match.
 
 **Nested fanout (a mini mixture of agents).** A lineup slot can ask several reference
-models. Each one is its own voice on the POV page:
+models. Each one is its own voice:
 
 ```json
 {"moa": {"reference_models": [{"model": "<a>"}, {"model": "<b>"}],
          "aggregator": {"model": "<merge-model>"}}}
 ```
 
-The aggregator is only used with pages off. Then it merges its slot in prose as before, and the inner answers are
+The aggregator is only used with the brief off. Then it merges its slot in prose as before, and the inner answers are
 saved under `inner_answers`.
 
 This is the script's own stand-in for Hermes MoA. It does not call Hermes presets (those are
@@ -208,16 +203,16 @@ only, and the aggregator should be a different model from the judge when you can
 **What it does not do.** It runs the interview and the judge only. You still hold the gates:
 approve the cast before you run it, read the raw seat reports (the result's
 `seat_reports`) before you trust the verdict, and run the audit
-step from Path A on whatever you write up. If a model call or a dissent check fails, the script stops
+step from Path A on whatever you write up. If a model call fails or an answer is not accounted for, the script stops
 with a clear error, writes no `--out` file, and prints the raw answers it already has as JSON. It never swaps in another model for you.
 
 ## Path C: your own agent
 
 If you already run an agent framework, you do not need either path above. Reuse the pieces:
 
-- `pov_pages.py` has the merge and judge prompts, their JSON schemas, the checks that stop a
-  run, and the report. It makes no model calls.
-- `panel.py` has the seat prompt, and the older judge prompt used when POV pages are off.
+- `brief.py` has the judge prompt, its JSON schema, the checks that stop a run, the brief and the
+  appendix. It makes no model calls.
+- `panel.py` has the seat prompt, and the older judge prompt used when the brief is off.
   Only `make_panel_handler` touches Hermes (`ctx.llm`). The prompts and schema are plain
   Python.
 - `skills/storm-fusion-research/SKILL.md` is the procedure. Most agent frameworks can load
@@ -227,9 +222,8 @@ If you already run an agent framework, you do not need either path above. Reuse 
 
 ## Costs, in plain terms
 
-A mode 3 run makes `seats x models` seat calls, one merge call per seat with more than one
-voice, and one judge call. Two seats and three models is nine calls. Twelve seats and four
-models is sixty-one, which is the cap for plain slots: max
+A mode 3 run makes `seats x models` seat calls and one judge call. Two seats and three models is
+seven calls. Twelve seats and four models is forty-nine, which is the cap for plain slots: max
 12 seats x 4 slots per run. Run `--dry-run`, count the calls it prints, and state the count
 before any live run.
 
