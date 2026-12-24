@@ -1,4 +1,4 @@
-# STORM Panel Spec: Grounded AI Research Panel with AI Citation Verifier (v0.6.4)
+# STORM Panel Spec: Grounded AI Research Panel with AI Citation Verifier (v0.7.0)
 
 Human-gated perspective panel. One question, several seats, one judge, one human.
 Stanford STORM asks how to write the article; this multi-model research panel asks
@@ -21,11 +21,19 @@ MoA: presets under the top-level `moa` key, used as `provider: moa` with the pre
 Pillar pieces, ambitious claims, shared-blind-spot risk. Cap 12 seats x 4 slots; `--dry-run`
 prints the plan and the call count first.
 
+## POV pages
+
+When more than one model answers from a seat, one merge call writes a page: positions,
+recommendation, pros and cons, dissent. The judge reads the pages and must carry every dissent
+ID. The report reads recommendation, pros and cons, dissent. A lost voice or dissent stops the
+run. An outside engine is one voice with its inner dissent not visible. On by default;
+`pov_pages: false` turns it off. Details: `PANEL-SPEC.md`.
+
 ## Gates (you decide, judge recommends)
 
 1. Cast: orchestrator proposes seats and count from complexity, you approve or amend.
-2. Validation: fused seat reports checked pre-curation, only validated findings proceed.
-3. Verdict: judge recommends with weighted contradictions, you make the call.
+2. Validation: POV pages checked pre-curation, only validated findings proceed.
+3. Verdict: judge recommends and carries every dissent, you make the call.
 4. Audit: moderator sweeps bias transfer, red herrings, missing seats, open contradictions.
 
 ## Grounding
@@ -37,7 +45,7 @@ text word for word. It advises on grounding; you make the call.
 
 ## Pipeline
 
-Cast -> retrieve -> interview (per mode) -> validation -> outline -> draft writing ->
+Cast -> retrieve -> interview (per mode) -> POV pages (mode 3) -> validation -> outline -> draft writing ->
 moderator audit -> polish. Thin sections say `needs more research`. Full procedure:
 `skills/storm-fusion-research/SKILL.md`. Design spec: `PANEL-SPEC.md`.
 

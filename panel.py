@@ -1,4 +1,4 @@
-"""Storm panel execution: per-seat multi-model fanout plus judge synthesis.
+"""Storm panel execution: per-seat multi-model fanout, one POV page per seat, then the judge.
 
 The agent passes the lineup inline (resolved from the human's MoA preset or
 chosen ad hoc). The plugin never invents models. Every LLM call goes through
@@ -10,14 +10,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 if __package__:
     from .citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    from . import pov_pages as pov
     from .retrieval import RetrievalError, compose_query, make_retriever
 else:  # imported as a top-level module (pytest, run_panel.py, ad-hoc scripts)
     from citations import SELF_EXAMPLE_MARKER, CitationError, format_sources, require_clean, verify_citations
+    import pov_pages as pov
     from retrieval import RetrievalError, compose_query, make_retriever
 
 logger = logging.getLogger(__name__)
@@ -84,6 +87,12 @@ def _finish_reason(result: Any) -> str | None:
         if isinstance(audit, dict):
             reason = audit.get("finish_reason") or audit.get("stop_reason")
     return reason
+
+
+def _parsed(result: Any) -> dict | None:
+    """The structured reply as a plain dict, or None when the model returned prose."""
+    parsed = getattr(result, "parsed", None)
+    return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
 
 
 def _was_truncated(result: Any, cap: Any) -> bool:
@@ -164,6 +173,19 @@ def validate_judge_panel(parsed, text: str = "") -> dict:
     return parsed
 
 
+def finish_panel(parsed, text: str, pages: list[dict] | None, kind: str, sources=None) -> dict:
+    """Validate the judge's reply for either path. Shared by the plugin and run_panel.py."""
+    if pages is None or parsed is None or not parsed or pov.is_legacy_verdict(parsed, pages):
+        panel = validate_judge_panel(parsed, text)
+        if sources:
+            problems = verify_citations(panel.get("synthesis", ""), sources, require_citation=False)
+            if problems:
+                raise CitationError("judge synthesis: " + "; ".join(problems))
+        return panel
+    return validate_judge_panel(pov.build_verdict(parsed, pages, kind, sources), text)
+
+
+# The judge's reply when POV pages are off.
 SEAT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -204,8 +226,10 @@ PANEL_TOOL_SCHEMA = {
     "name": "storm_run_panel",
     "description": (
         "Run one perspective-panel round: fan each seat's brief out across the "
-        "given model lineup, then judge-synthesize. Pass provider/model pairs "
-        "explicitly; nothing is invented. Returns seat reports plus synthesis."
+        "given model lineup, merge each seat's answers into one POV page that keeps "
+        "every objection, then judge. Pass provider/model pairs explicitly; nothing is "
+        "invented. Show the human the returned `report` field word for word: it reads "
+        "recommendation, pros and cons, dissent. Never summarize the dissent away."
     ),
     "parameters": {
         "type": "object",
@@ -232,9 +256,45 @@ PANEL_TOOL_SCHEMA = {
                     "properties": {
                         "provider": {"type": "string"},
                         "model": {"type": "string"},
+                        "engine": {
+                            "type": "boolean",
+                            "description": (
+                                "True for an outside engine that merges several models "
+                                "internally. provider 'moa' and OpenRouter Fusion are "
+                                "detected without it."
+                            ),
+                        },
                     },
                     "required": ["model"],
                 },
+            },
+            "pov_pages": {
+                "type": "boolean",
+                "description": (
+                    "Default true: merge each seat's answers into one POV page and carry "
+                    "every dissent to the report. False sends raw answers straight to the "
+                    "judge, with no dissent check."
+                ),
+            },
+            "merge": {
+                "type": "object",
+                "description": (
+                    "Model that writes the POV pages, one call per seat with more than one "
+                    "voice. Empty = the judge model, and the report says so."
+                ),
+                "properties": {
+                    "provider": {"type": "string"},
+                    "model": {"type": "string"},
+                },
+                "required": ["model"],
+            },
+            "question_type": {
+                "type": "string",
+                "enum": sorted(pov.QUESTION_TYPES),
+                "description": (
+                    "decision (default) reports pros and cons. research reports findings "
+                    "and weak spots."
+                ),
             },
             "judge": {
                 "type": "object",
@@ -252,7 +312,8 @@ PANEL_TOOL_SCHEMA = {
             "judge_max_tokens": {
                 "type": "integer",
                 "description": (
-                    "Judge output budget, independent of max_tokens. Default 8192; "
+                    "Output budget for the judge and for each POV merge, independent of "
+                    "max_tokens. Default 8192; "
                     "must be >= 512 so the full panel JSON fits."
                 ),
             },
@@ -275,7 +336,8 @@ PANEL_TOOL_SCHEMA = {
 }
 
 
-def _seat_prompt(topic: str, seat: dict, sources=None) -> list[dict[str, Any]]:
+def _seat_prompt(topic: str, seat: dict, sources=None, *, voices: int = 1) -> list[dict[str, Any]]:
+    """The question one voice answers. With several voices, each also states its objections."""
     questions = "\n".join(f"- {q}" for q in seat.get("questions", [])) or "- (none given)"
     if sources:
         grounding = (
@@ -306,12 +368,14 @@ def _seat_prompt(topic: str, seat: dict, sources=None) -> list[dict[str, Any]]:
                 f"Answer these questions from this seat's viewpoint only:\n{questions}\n"
                 f"{grounding}\n"
                 "End with 3-5 key findings."
+                f"{pov.CLOSING_LINES if voices > 1 else ''}"
             ),
         }
     ]
 
 
 def _judge_prompt(topic: str, reports: list[dict], sources=None) -> str:
+    """The judge prompt for runs with POV pages off. With pages on, see pov.judge_prompt."""
     chunks = "\n\n".join(
         f"--- {r['seat']} (via {r['model']}) ---\n{r['findings']}" for r in reports
     )
@@ -337,6 +401,11 @@ def _judge_prompt(topic: str, reports: list[dict], sources=None) -> str:
 def _hint(exc: Exception, lineup: list, judge: dict) -> str:
     """Plain-language next step for a failed run. Never swaps models for the user."""
     text = str(exc).lower()
+    if isinstance(exc, pov.PageError):
+        return (
+            "The run stopped so that no objection is lost. The answers already paid for are "
+            "in seat_reports. Rerun, or set merge to a model that follows a JSON schema well."
+        )
     uses_moa = any(
         (slot or {}).get("provider") == "moa" for slot in list(lineup) + [judge or {}]
     )
@@ -379,7 +448,9 @@ def make_panel_handler(ctx: Any):
         try:
             # Separate budgets: the judge must never inherit the seat budget.
             max_tokens, judge_max_tokens = resolve_budgets(max_tokens, judge_max_tokens)
-        except PanelError as exc:
+            pages_on, kind = pov.read_settings(args)
+            all_voices = pov.expand_voices(lineup)
+        except (PanelError, pov.PageError) as exc:
             return json.dumps({"success": False, "error": str(exc), "code": exc.code})
 
         retriever = args.get("retriever")
@@ -442,16 +513,58 @@ def make_panel_handler(ctx: Any):
                     if all(source.url != s.url for s in all_sources):
                         all_sources.append(source)
 
+        # Pages off keeps the old shape: one report per lineup slot, straight to the judge.
+        voices = [{"voice": None, "slot": s, "engine": pov.is_engine(s)} for s in lineup]
+        if pages_on:
+            voices = all_voices
+        merge_slot, chosen_by, merge_note = pov.pick_merge(lineup, args.get("merge"), judge)
+        grounded = all_sources if retrieval_on else None
         reports: list[dict] = []
+        pages: list[dict] = []
         usage: list[dict] = []
+        synthesis_usage: list[dict] = []
+
+        def structured(slot: dict, instructions: str, schema: dict, step: str, name: str) -> Any:
+            """One merge or judge call. Both use the judge budget and stop if cut off."""
+            started = time.monotonic()
+            result = ctx.llm.complete_structured(
+                instructions=instructions,
+                input=[{"type": "text", "text": "Synthesize per instructions."}],
+                json_schema=schema,
+                schema_name=name,
+                provider=slot.get("provider"),
+                model=slot.get("model"),
+                temperature=temperature,
+                max_tokens=judge_max_tokens,
+                purpose=f"storm-fusion-research.{step}",
+            )
+            synthesis_usage.append(
+                {
+                    "step": step,
+                    "model": f"{result.provider}/{result.model}",
+                    "tokens": getattr(getattr(result, "usage", None), "total_tokens", None),
+                    "seconds": round(time.monotonic() - started, 1),
+                }
+            )
+            if _was_truncated(result, judge_max_tokens):
+                raise PanelError(
+                    f"{step} was cut off by judge_max_tokens; raise judge_max_tokens "
+                    "and rerun (nothing was accepted)",
+                    code=f"{step}_truncated",
+                )
+            return result
+
         try:
-            for seat in seats:
+            for number, seat in enumerate(seats, 1):
                 # One global, stable numbering so a seat's [S2] and the judge's
                 # [S2] mean the same source.
                 seat_sources = all_sources
-                for slot in lineup:
+                pov_id = f"P{number}"
+                mine = []
+                for voice in voices:
+                    slot = voice["slot"]
                     result = ctx.llm.complete(
-                        _seat_prompt(topic, seat, seat_sources),
+                        _seat_prompt(topic, seat, seat_sources, voices=len(voices) if pages_on else 1),
                         provider=slot.get("provider"),
                         model=slot.get("model"),
                         temperature=temperature,
@@ -471,46 +584,51 @@ def make_panel_handler(ctx: Any):
                         )
                     if retrieval_on:
                         require_clean(result.text, seat_sources, seat=seat["name"])
-                    reports.append(
+                    label = f"{result.provider}/{result.model}"
+                    mine.append(
                         {
                             "seat": seat["name"],
-                            "model": f"{result.provider}/{result.model}",
+                            "model": label,
                             "findings": result.text,
                             "sources": [s.to_dict() for s in seat_sources],
+                            "pov": pov_id,
+                            "voice": voice["voice"],
+                            "engine": voice["engine"],
                         }
                     )
+                    reports.append(mine[-1])
                     usage.append(
                         {
                             "seat": seat["name"],
-                            "model": f"{result.provider}/{result.model}",
+                            "model": label,
                             "tokens": result.usage.total_tokens,
                         }
                     )
-            judged = ctx.llm.complete_structured(
-                instructions=_judge_prompt(topic, reports, all_sources if retrieval_on else None),
-                input=[{"type": "text", "text": "Synthesize per instructions."}],
-                json_schema=SEAT_SCHEMA,
-                schema_name="storm.panel",
-                provider=judge.get("provider"),
-                model=judge.get("model"),
-                temperature=temperature,
-                max_tokens=judge_max_tokens,
-                purpose="storm-fusion-research.judge",
+                if not pages_on:
+                    continue
+                if len(mine) == 1:
+                    pages.append(pov.single_page(pov_id, seat, mine[0]))
+                    continue
+                merged = structured(
+                    merge_slot, pov.merge_prompt(topic, seat, mine, kind, grounded),
+                    pov.page_schema(kind), "merge", "storm.pov_page",
+                )
+                pages.append(
+                    pov.build_page(_parsed(merged), pov_id, seat, mine, kind, grounded)
+                )
+            if pages_on:
+                judged = structured(
+                    judge, pov.judge_prompt(topic, seats, pages, reports, kind, grounded),
+                    pov.judge_schema(kind), "judge", "storm.panel",
+                )
+            else:
+                judged = structured(
+                    judge, _judge_prompt(topic, reports, grounded), SEAT_SCHEMA, "judge", "storm.panel"
+                )
+            panel = finish_panel(
+                _parsed(judged), getattr(judged, "text", ""), pages if pages_on else None, kind, grounded
             )
-            if _was_truncated(judged, judge_max_tokens):
-                raise PanelError(
-                    "judge was cut off by judge_max_tokens; raise judge_max_tokens "
-                    "and rerun (nothing was accepted)",
-                    code="judge_truncated",
-                )
-            panel = validate_judge_panel(judged.parsed, getattr(judged, "text", ""))
-            if retrieval_on:
-                problems = verify_citations(
-                    panel.get("synthesis", ""), all_sources, require_citation=False
-                )
-                if problems:
-                    raise CitationError("judge synthesis: " + "; ".join(problems))
-        except (PanelError, CitationError, RetrievalError) as exc:
+        except (PanelError, CitationError, RetrievalError, pov.PageError) as exc:
             code = getattr(exc, "code", "panel_error")
             logger.warning("storm_run_panel failed (%s): %s", code, exc)
             return json.dumps(
@@ -520,21 +638,49 @@ def make_panel_handler(ctx: Any):
                     "code": code,
                     "hint": _hint(exc, lineup, judge),
                     "seat_reports": reports,
+                    "pov_pages": pages,
                 },
                 ensure_ascii=False,
             )
         except Exception as exc:
             logger.warning("storm_run_panel failed: %s", exc)
             return json.dumps(
-                {"success": False, "error": str(exc), "hint": _hint(exc, lineup, judge)}
+                {
+                    "success": False,
+                    "error": str(exc),
+                    "hint": _hint(exc, lineup, judge),
+                    "seat_reports": reports,
+                    "pov_pages": pages,
+                },
+                ensure_ascii=False,
             )
+
+        merges = [u for u in synthesis_usage if u["step"] == "merge"]
+        merge_note = merge_note if merges else ""
 
         return json.dumps(
             {
                 "success": True,
+                "report": pov.render_report(
+                    topic, panel, pages if pages_on else None, kind, merge_note, grounded
+                ),
+                "topic": topic,
                 "panel": panel,
+                **(
+                    {
+                        "pov_pages": pages,
+                        "merge": {
+                            "model": merges[0]["model"] if merges else None,
+                            "chosen_by": chosen_by if merges else None,
+                            "note": merge_note,
+                        },
+                    }
+                    if pages_on
+                    else {}
+                ),
                 "seat_reports": reports,
                 "usage": usage,
+                "synthesis_usage": synthesis_usage,
                 "budgets": {"generation": max_tokens, "judge": judge_max_tokens},
                 "retrieval": {
                     "mode": "on" if retrieval_on else "off",

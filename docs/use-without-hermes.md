@@ -73,6 +73,23 @@ the human with the trade stated plainly.
 
 You make the call.
 
+If you ran the same seat in more than one model, merge that seat before you judge. Label the
+answers Voice A, Voice B, leave the model names out, and paste:
+
+```
+You are merging several answers given from one point of view: <seat name>.
+Topic: <your question>
+
+<paste each answer under its Voice label>
+
+Give, in this order: positions (every voice, agreed or disagreed, one-line reason);
+recommendation (one or two sentences); pros and cons, each with its source or marked
+unverified; dissent (the voice, what it would do instead, and why). Do not soften a dissent,
+rebut it, or say who was right.
+```
+
+Check that every voice is there. In this path you are the one who stops the run.
+
 **Step 5. Audit (gate 4).** Before you write anything up, paste the draft into a fresh chat:
 
 ```
@@ -106,7 +123,8 @@ Python standard library.
 }
 ```
 
-Every seat runs across every model in `lineup`, then the judge synthesizes. Use the model
+Every seat runs across every model in `lineup`. Each seat with more than one voice is merged
+into a POV page, then the judge reads the pages. Use the model
 IDs your provider documents.
 
 **2. Point it at an endpoint and run it.**
@@ -120,13 +138,36 @@ Any provider that speaks the OpenAI chat-completions format works, including hos
 routers and local servers. Local servers usually need no key, and the script then sends no
 auth header.
 
+With `--out` the script saves the JSON and prints the readable report: recommendation, pros and
+cons, dissent, then the detail. Without it, the JSON goes to the screen and the same text is in
+its `report` field.
+
+**POV pages.** On by default. Settings go in the panel file, and two have flags:
+
+```json
+{"merge": {"model": "<merge-model>"}, "question_type": "decision", "pov_pages": true}
+```
+
+- `--merge-model <id>` picks the merge model. With none set, the judge model merges and the
+  report says so.
+- `--no-pov-pages` sends raw answers straight to the judge, with no dissent check.
+- `"question_type": "research"` reports findings and weak spots in place of pros and cons.
+- `"engine": true` on a slot marks an endpoint that merges several models internally. It
+  counts as one voice. OpenRouter Fusion is detected without it.
+- `--answers result.json` reuses the raw answers from an earlier result, so only the merge and
+  judge calls are made. The topic, seats and lineup have to match.
+
 **Nested fanout (a mini mixture of agents).** A lineup slot can ask several reference
-models, then have an aggregator model merge them into one seat view:
+models. Each one is its own voice on the POV page:
 
 ```json
 {"moa": {"reference_models": [{"model": "<a>"}, {"model": "<b>"}],
          "aggregator": {"model": "<merge-model>"}}}
 ```
+
+The aggregator writes the page when no `merge` model is set and every `moa` block names the
+same one. With pages off, it merges its slot in prose as before, and the inner answers are
+saved under `inner_answers`.
 
 This is the script's own stand-in for Hermes MoA. It does not call Hermes presets (those are
 presets under the top-level `moa` key, used as `provider: moa` with the preset name as `model`, plugin path only). One level
@@ -164,14 +205,16 @@ only, and the aggregator should be a different model from the judge when you can
 **What it does not do.** It runs the interview and the judge only. You still hold the gates:
 approve the cast before you run it, read the raw seat reports (the result's
 `seat_reports`) before you trust the verdict, and run the audit
-step from Path A on whatever you write up. If a model call fails, the script stops with a
-clear error and writes nothing partial. It never swaps in another model for you.
+step from Path A on whatever you write up. If a model call or a dissent check fails, the script stops
+with a clear error, writes no `--out` file, and prints the raw answers it already has as JSON. It never swaps in another model for you.
 
 ## Path C: your own agent
 
 If you already run an agent framework, you do not need either path above. Reuse the pieces:
 
-- `panel.py` has the seat prompt, the judge prompt, and the JSON schema the judge fills in.
+- `pov_pages.py` has the merge and judge prompts, their JSON schemas, the checks that stop a
+  run, and the report. It makes no model calls.
+- `panel.py` has the seat prompt, and the older judge prompt used when POV pages are off.
   Only `make_panel_handler` touches Hermes (`ctx.llm`). The prompts and schema are plain
   Python.
 - `skills/storm-fusion-research/SKILL.md` is the procedure. Most agent frameworks can load
@@ -181,10 +224,12 @@ If you already run an agent framework, you do not need either path above. Reuse 
 
 ## Costs, in plain terms
 
-A mode 3 run makes `seats x models` seat calls plus one judge call. Two seats and three
-models is seven calls. Twelve seats and four models is forty-nine, which is the cap: max
+A mode 3 run makes `seats x models` seat calls, one merge call per seat with more than one
+voice, and one judge call. Two seats and three models is nine calls. Twelve seats and four
+models is sixty-one, which is the cap for plain slots: max
 12 seats x 4 slots per run. Run `--dry-run`, count the calls it prints, and state the count
 before any live run.
 
 If a slot points at a Fusion or MoA style endpoint, that slot fans out again behind the
-scenes. Multiply by the inner model count, and add a merge call per slot.
+scenes. Multiply by the inner model count, and add the engine's own merge call per slot.
+`--dry-run` counts that slot as one call, because it cannot see inside the engine.

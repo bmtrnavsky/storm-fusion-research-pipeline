@@ -1,7 +1,7 @@
 ---
 name: storm-fusion-research
 description: Research hard questions with human-gated perspective panels.
-version: 0.5.0
+version: 0.7.0
 author: Brad Trnavsky
 license: MIT
 platforms: [linux, macos, windows]
@@ -43,7 +43,7 @@ MoA (presets under the top-level `moa` key, used as `provider: moa` with the pre
 model lineup per run. Never invent a default lineup. A slot can itself be a Fusion or MoA
 call, which nests the fanout (seats x slots x inner models), so size the cost first.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
 
 One-time operator setup for per-call model picks (consent-gated, fail-closed without it):
 
@@ -93,7 +93,11 @@ GREENLIGHT shortcut: "greenlight" or "go" runs the cast as written.
 Mode 1: one model interviews each seat sequentially. Mode 2: one `delegate_task` subagent
 per seat, parallel, each briefed with its seat card only. Mode 3: call `storm_run_panel`
 with the topic, the seat cards, and the human-chosen lineup; each seat fans out across
-the lineup and the tool returns seat reports plus the judge synthesis in one round trip.
+the lineup, one merge call turns each seat's answers into a POV page, and the tool returns
+the report, the pages and every raw answer in one round trip. Ask the human for a merge model
+(`merge`); with none, the judge model merges and the report says so. Set `question_type` to
+`research` for a pure research question. Mark any other engine that merges internally with
+`engine: true`.
 A MoA preset goes in the lineup as `provider: moa` with the preset name as `model`; if that
 is refused, list the preset's reference models as separate slots instead. Lineups may differ
 per seat only by separate tool calls per seat group.
@@ -108,7 +112,12 @@ factual claim without a real source is marked `unverified`. Fabrication ends the
 
 ### 3. Human validation (human gate 2)
 
-Present fused seat reports pre-curation: "the panel concluded X, does this track, what is
+Mode 3: show the tool's `report` field word for word before anything else. It reads
+recommendation, pros and cons, then who disagreed and why. Never summarize, reorder or trim
+the dissent, and never call a single-model POV "agreement". If the run stopped, say so, give
+the code, and do not write a recommendation from the partial answers.
+
+Present the POV pages (or seat reports in modes 1 and 2) pre-curation: "the panel concluded X, does this track, what is
 missing, what is wrong." Only validated findings proceed. Claims neither sourced nor
 human-confirmed stay `unverified`.
 
@@ -127,7 +136,8 @@ unresolved contradictions. Findings go to the human for fixes or direction. Then
 
 ### Judge rules
 
-The judge recommends, the human decides. Contradictions ship with weights (which seats,
+The judge recommends, the human decides. In mode 3 the judge must carry every dissent ID; code
+restores the original wording and stops the run if one is missing. Contradictions ship with weights (which seats,
 what evidence), never averaged away. Ties and value calls route to the human with the
 trade stated plainly.
 
@@ -140,6 +150,7 @@ model plus the merge on top of the single judge call; count it in the dry-run.
 
 ## Pitfalls
 
+- Summarizing the report. The dissent section exists so the human sees it unedited.
 - Skipping gates turns the panel into theater. No human, no modes 2 or 3.
 - Fixed seat counts. Size the panel to the problem every run.
 - Seats debating each other. Seats report; only the judge synthesizes.
@@ -151,7 +162,7 @@ model plus the merge on top of the single judge call; count it in the dry-run.
 ## Verification
 
 A complete run delivers: approved cast list, per-seat interview logs with sources, human
-validation notes, outline with flagged contradictions, report with `unverified` marks where
+validation notes, the dissent section unedited (mode 3), outline with flagged contradictions, report with `unverified` marks where
 earned, moderator findings with human signoff. Missing any artifact, the run is incomplete.
 
 ## Credits

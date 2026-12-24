@@ -2,6 +2,38 @@
 
 All notable changes to this project. Newest first.
 
+## 0.7.0 (proposed, not released)
+
+**POV pages: no objection disappears before you read the report.** Minor version, because new
+runs make extra calls by default and the judge prompt changed. Panel files, tool arguments and
+result fields from 0.6 still work.
+
+- When more than one model answers from a seat, one merge call writes a POV page: positions,
+  recommendation, pros and cons, dissent. Research questions get findings and weak spots. Both
+  paths use the same code, `pov_pages.py`.
+- The merge and judge see "Voice A, Voice B". Code maps model names back afterward.
+- The judge reads the pages, carries every dissent ID, and adds any POV that disagrees with it.
+  Code restores the original dissent wording.
+- The run stops on a missing, unknown or repeated voice, a disagreement with no dissent entry,
+  an empty dissent, a dropped dissent ID, or a page that fails the citation and quote checks.
+- Seats with several voices are asked to close with their own `OBJECTIONS:` line. Code copies it
+  to the report, and adds a dissent entry when the merge listed none for that voice.
+- New `report` field, readable text in the order recommendation, pros and cons, dissent.
+  `run_panel.py --out` prints it.
+- One model in a seat reports "one model, no dissent possible." Fusion, Hermes MoA presets and
+  slots marked `engine: true` count as one voice with inner dissent not visible.
+- Settings: `pov_pages`, `merge`, `question_type`, `--no-pov-pages`, `--merge-model`.
+- `run_panel.py --answers FILE` replays saved raw answers.
+- `--dry-run` counts merge calls and prints one total. That line changed from "Calls this run"
+  to "Total calls".
+- New result fields: `pov_pages`, `merge`, `topic`, `synthesis_usage` (merge and judge tokens
+  and seconds), and `pov`, `voice`, `engine` on each seat report. Failed runs keep every answer.
+- Fixed: a `moa` slot in `run_panel.py` failed every run with "not enough values to unpack",
+  after paying for the calls. Its reference models are now voices, and their answers are saved.
+- Changed: `run_panel.py` stops on an empty seat answer, as the Hermes path already did.
+- README: the two example commands used a `--panel` flag that does not exist.
+- `evals/planted_dissent.py`: ten planted-objection cases, old path against new, blind packet.
+
 ## 0.6.4 (2026-12-23)
 
 Catalog review follow-up (NousResearch/hermes-agent#173437). Search credentials

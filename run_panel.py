@@ -20,9 +20,20 @@ give it reference models and an aggregator, mirroring Hermes MoA naming:
     {"moa": {"reference_models": [{"model": "<a>"}, {"model": "<b>"}],
              "aggregator": {"model": "<merge-model>"}}}
 
-The script asks every reference model the seat's question, then the aggregator merges
-their answers into one seat view. One level only, like Hermes MoA. This is a local
-stand-in: it does not call Hermes presets (run the Hermes plugin for those).
+The script asks every reference model the seat's question. Each one is a separate voice on
+that seat's POV page. One level only, like Hermes MoA. This is a local stand-in: it does
+not call Hermes presets (run the Hermes plugin for those).
+
+POV pages (on by default): when more than one voice answers a seat, one extra call merges
+them into a page of positions, recommendation, pros and cons, and dissent. The merge model
+sees "Voice A, Voice B", never model names. The run stops if a voice or a dissent goes
+missing. Pick the model with "merge": {"model": ...} in the panel file or --merge-model. If
+neither is set, a shared moa aggregator does it, else the judge model, and the report says
+which. Turn pages off with "pov_pages": false or --no-pov-pages. For a research question,
+set "question_type": "research" to get findings and weak spots in place of pros and cons.
+
+--answers FILE replays the raw answers saved in an earlier result, so only the merge and
+judge calls are made.
 
 Endpoint and key come from --base-url / STORM_BASE_URL and the env var named by
 --api-key-env (default STORM_API_KEY). The env var name must start with STORM_
@@ -52,7 +63,7 @@ client refuses redirects instead of replaying the request elsewhere, so a key
 is never forwarded to a redirect target.
 
 Runs are capped at 12 seats x 4 slots (4 reference models per MoA slot).
---dry-run prints every prompt plus the planned model/endpoint/key-var table
+Each seat with more than one voice adds one merge call. --dry-run prints every prompt plus the planned model/endpoint/key-var table
 and calls nothing.
 """
 
@@ -64,13 +75,15 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 if __package__:
-    from .citations import CitationError, require_clean, verify_citations
+    from . import pov_pages as pov
+    from .citations import require_clean
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -78,13 +91,14 @@ if __package__:
         PanelError,
         _judge_prompt,
         _seat_prompt,
+        finish_panel,
         parse_panel_json,
         resolve_budgets,
-        validate_judge_panel,
     )
-    from .retrieval import RetrievalError, compose_query, make_retriever
+    from .retrieval import RetrievalError, Source, compose_query, make_retriever
 else:  # run as a script (python run_panel.py) or imported top-level by tests
-    from citations import CitationError, require_clean, verify_citations
+    import pov_pages as pov
+    from citations import require_clean
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
         MIN_JUDGE_MAX_TOKENS,
@@ -92,16 +106,22 @@ else:  # run as a script (python run_panel.py) or imported top-level by tests
         PanelError,
         _judge_prompt,
         _seat_prompt,
+        finish_panel,
         parse_panel_json,
         resolve_budgets,
-        validate_judge_panel,
     )
-    from retrieval import RetrievalError, compose_query, make_retriever
+    from retrieval import RetrievalError, Source, compose_query, make_retriever
 
-JSON_HINT = (
-    "\n\nReturn ONLY one JSON object, with no prose and no code fences, matching this "
-    "schema:\n" + json.dumps(SEAT_SCHEMA)
-)
+
+
+def json_hint(schema):
+    return (
+        "\n\nReturn ONLY one JSON object, with no prose and no code fences, matching this "
+        "schema:\n" + json.dumps(schema)
+    )
+
+
+JSON_HINT = json_hint(SEAT_SCHEMA)
 
 KEY_ENV_PREFIX = "STORM_"
 USER_AGENT = "storm-panel/0.5"
@@ -277,7 +297,7 @@ def check_slot(slot, defaults, bindings, args, *, require_endpoint=True):
     return base_url, key_env
 
 
-def iter_slot_dicts(lineup, judge):
+def iter_slot_dicts(lineup, judge, merge=None):
     """Every slot-like dict that can carry base_url/api_key_env/model."""
     for slot in lineup:
         yield slot
@@ -286,6 +306,8 @@ def iter_slot_dicts(lineup, judge):
             yield ref
         if moa.get("aggregator"):
             yield moa["aggregator"]
+    if merge:
+        yield merge
     yield judge
 
 
@@ -398,15 +420,23 @@ MERGE_PROMPT = (
 )
 
 
-def run_slot(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings):
-    """Run one lineup slot. Returns (text, label, tokens).
+def run_slot(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings,
+             inner=None, ask=None):
+    """Run one lineup slot with POV pages off. Returns (text, label, tokens, finish_reason).
 
     A plain slot is one model call. A slot with a "moa" block fans out again: every
-    reference model answers, then the aggregator merges them (nested fanout).
+    reference model answers, then the aggregator merges them in prose. Each reference
+    answer is appended to ``inner`` so nothing paid for is discarded. ``ask(position,
+    slot)`` answers for a model instead of calling it (used to replay saved answers).
     """
+    def call(position, member):
+        if ask is not None:
+            return ask(position, member)
+        return complete(messages, member, defaults, temperature, max_tokens, timeout, args, bindings)
+
     moa = slot.get("moa")
     if not moa:
-        return complete(messages, slot, defaults, temperature, max_tokens, timeout, args, bindings)
+        return call(0, slot)
 
     refs = moa.get("reference_models") or []
     agg = moa.get("aggregator")
@@ -416,19 +446,65 @@ def run_slot(messages, slot, defaults, temperature, max_tokens, timeout, args, b
             "This script never picks a model for you."
         )
     answers, labels, total = [], [], 0
-    for ref in refs:
-        text, model, tokens, _ = complete(messages, ref, defaults, temperature, max_tokens, timeout, args, bindings)
+    for position, ref in enumerate(refs):
+        text, model, tokens, _ = call(position, ref)
         answers.append((model, text))
         labels.append(model)
         total += tokens or 0
+        if inner is not None:
+            inner.append({"model": model, "findings": text})
     question = messages[0]["content"]
     advisors = "\n\n".join(f"--- advisor {m} ---\n{t}" for m, t in answers)
-    merged, agg_model, tokens, _ = complete(
+    merged, agg_model, tokens, finish_reason = complete(
         [{"role": "user", "content": f"{MERGE_PROMPT}\n\nQuestion:\n{question}\n\n{advisors}"}],
         agg, defaults, temperature, max_tokens, timeout, args, bindings,
     )
     total += tokens or 0
-    return merged, f"moa({'+'.join(labels)} -> {agg_model})", total or None
+    return merged, f"moa({'+'.join(labels)} -> {agg_model})", total or None, finish_reason
+
+
+def load_answers(path, topic, seats, voices, defaults):
+    """Raw answers from an earlier result, keyed by (POV, voice), plus its sources.
+
+    Refuses a file from a different question, cast or lineup: replaying it would put
+    words in the wrong voice's mouth.
+    """
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    if not isinstance(saved, dict):
+        raise PanelError("the answers file is not a saved result", code="bad_answers_file")
+    found = {}
+    for report in saved.get("seat_reports") or []:
+        for answer in report.get("inner_answers") or [report]:
+            found[(report.get("pov"), answer.get("voice"))] = (
+                report.get("seat"), answer.get("model"), answer.get("findings"))
+    problems = [] if saved.get("topic") == topic else ["the topic differs"]
+    answers = {}
+    for number, seat in enumerate(seats, 1):
+        for voice in voices:
+            key = (f"P{number}", voice["voice"])
+            name, model, text = found.get(key, (None, None, None))
+            if (name, model) != (seat["name"], voice["slot"].get("model") or defaults["model"]) or not text:
+                problems.append(f"no matching answer for {key[0]} {seat['name']}, {key[1]}")
+            answers[key] = (text, model)
+    if problems:
+        raise PanelError("cannot replay these answers: " + "; ".join(problems), code="bad_answers_file")
+    retrieval = saved.get("retrieval") or {}
+    return answers, [Source.from_dict(s) for s in retrieval.get("sources") or []], retrieval.get("mode") or "off"
+
+
+def plan_calls(seats, lineup, voices, merge, judge, *, pages_on, replay):
+    """Every call a run would make, as (kind, label, slot). --dry-run counts these."""
+    calls = []
+    for seat in seats:
+        if not replay:
+            calls += [("voice", f"{seat['name']} [{v['voice']}]", v["slot"]) for v in voices]
+        if pages_on and len(voices) > 1:
+            calls.append(("merge", f"{seat['name']} [POV merge]", merge))
+        if not pages_on:
+            calls += [("slot merge", f"{seat['name']} [slot merge]", s["moa"]["aggregator"])
+                      for s in lineup if s.get("moa")]
+    return [*calls, ("judge", "judge", judge)]
 
 
 def parse_json(text):
@@ -452,7 +528,7 @@ def main(argv=None):
         "--judge-max-tokens",
         type=int,
         default=JUDGE_DEFAULT_MAX_TOKENS,
-        help=f"judge output budget, independent of --max-tokens "
+        help=f"output budget for the judge and each POV merge, independent of --max-tokens "
         f"(default {JUDGE_DEFAULT_MAX_TOKENS}; minimum {MIN_JUDGE_MAX_TOKENS})",
     )
     ap.add_argument("--timeout", type=float, default=180)
@@ -471,7 +547,18 @@ def main(argv=None):
         default=None,
         help="retrieval cache dir (default .storm-cache; 'none' disables)",
     )
-    ap.add_argument("--out", help="write the JSON result here instead of stdout")
+    ap.add_argument("--out", help="write the JSON result here and print the readable report")
+    ap.add_argument(
+        "--no-pov-pages",
+        action="store_true",
+        help="send raw answers straight to the judge, with no POV merge and no dissent check",
+    )
+    ap.add_argument("--merge-model", help="model that writes the POV pages (default: the judge model)")
+    ap.add_argument(
+        "--answers",
+        metavar="FILE",
+        help="reuse the raw answers saved in an earlier result; only merge and judge calls are made",
+    )
     ap.add_argument("--dry-run", action="store_true", help="print prompts, call nothing")
     ap.add_argument(
         "--allow-slot-endpoints",
@@ -519,12 +606,15 @@ def main(argv=None):
     }
     lineup = spec.get("lineup") or [{}]
     judge = spec.get("judge") or {}
+    merge = {"model": args.merge_model} if args.merge_model else spec.get("merge")
 
     try:
         gen_max_tokens, judge_max_tokens = resolve_budgets(
             args.max_tokens, args.judge_max_tokens
         )
-    except PanelError as exc:
+        pages_on, kind = pov.read_settings(spec)
+        pages_on = pages_on and not args.no_pov_pages
+    except (PanelError, pov.PageError) as exc:
         print(json.dumps({"success": False, "error": str(exc), "code": exc.code}, indent=2))
         return 1
 
@@ -548,7 +638,7 @@ def main(argv=None):
                 extra_keys.append(parse_endpoint_key(chunk.strip()))
         check_caps(seats, lineup)
         bindings = build_bindings(defaults, extra_keys)
-        for slot in iter_slot_dicts(lineup, judge):
+        for slot in iter_slot_dicts(lineup, judge, merge):
             check_slot(
                 slot, defaults, bindings, args,
                 require_endpoint=not args.dry_run,
@@ -559,60 +649,66 @@ def main(argv=None):
         print(json.dumps({"success": False, "error": str(exc)}, indent=2))
         return 1
 
+    voices = pov.expand_voices(lineup)
+    merge_slot, chosen_by, merge_note = pov.pick_merge(lineup, merge, judge)
+    saved_answers, saved_sources, saved_mode = {}, [], None
+    if args.answers:
+        try:
+            saved_answers, saved_sources, saved_mode = load_answers(
+                args.answers, topic, seats, voices, defaults
+            )
+        except (OSError, ValueError, PanelError) as exc:
+            code = getattr(exc, "code", None) or "bad_answers_file"
+            print(json.dumps({"success": False, "error": str(exc), "code": code}, indent=2))
+            return 1
+
     if args.dry_run:
-        for seat in seats:
-            print(f"=== seat: {seat['name']} ===")
-            print(_seat_prompt(topic, seat)[0]["content"], end="\n\n")
+        asked = len(voices) if pages_on else 1
+        if not args.answers:
+            for seat in seats:
+                print(f"=== seat: {seat['name']} ===")
+                print(_seat_prompt(topic, seat, voices=asked)[0]["content"], end="\n\n")
+        if pages_on and len(voices) > 1:
+            blank = [{"voice": v["voice"], "model": "", "findings": "(filled in at run time)"} for v in voices]
+            for seat in seats:
+                print(f"=== POV merge: {seat['name']} ===")
+                print(pov.merge_prompt(topic, seat, blank, kind) + json_hint(pov.page_schema(kind)), end="\n\n")
         print("=== judge (reports are filled in at run time) ===")
-        print(_judge_prompt(topic, []) + JSON_HINT)
+        if pages_on:
+            print(pov.judge_prompt(topic, [], [], [], kind) + json_hint(pov.judge_schema(kind)))
+        else:
+            print(_judge_prompt(topic, []) + JSON_HINT)
         print("=== planned calls (models, endpoints, key vars -- keys are never printed) ===")
-        calls = []
-        for seat in seats:
-            for slot in lineup:
-                moa = slot.get("moa") or {}
-                if not moa:
-                    calls.append((
-                        seat["name"],
-                        slot.get("model") or defaults["model"],
-                        (slot.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)",
-                        slot.get("api_key_env") or defaults["api_key_env"],
-                    ))
-                else:
-                    for ref in moa.get("reference_models") or []:
-                        calls.append((
-                            seat["name"] + " [ref]",
-                            ref.get("model") or defaults["model"],
-                            (ref.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)",
-                            ref.get("api_key_env") or defaults["api_key_env"],
-                        ))
-                    agg = moa.get("aggregator") or {}
-                    calls.append((
-                        seat["name"] + " [merge]",
-                        agg.get("model") or defaults["model"],
-                        (agg.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)",
-                        agg.get("api_key_env") or defaults["api_key_env"],
-                    ))
-        calls.append((
-            "judge",
-            judge.get("model") or defaults["model"],
-            (judge.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)",
-            judge.get("api_key_env") or defaults["api_key_env"],
-        ))
-        for name, model, endpoint, key_env in calls:
-            print(f"- {name}: model={model or '(none)'} endpoint={endpoint} key_env={key_env or '(none)'}")
-        print(f"\nCalls this run: {len(seats)} seats x lineup = {len(calls) - 1} "
-              f"seat-side calls, plus 1 judge call.")
-        print(f"Retrieval: {args.retrieval} (run without --dry-run to search; "
-              "ON requires every seat report to cite [S#] from real results)")
+        calls = plan_calls(seats, lineup, voices, merge_slot, judge, pages_on=pages_on, replay=bool(args.answers))
+        for _, name, slot in calls:
+            endpoint = (slot.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)"
+            print(f"- {name}: model={slot.get('model') or defaults['model'] or '(none)'} endpoint={endpoint} "
+                  f"key_env={slot.get('api_key_env') or defaults['api_key_env'] or '(none)'}")
+        count = {k: sum(c[0] == k for c in calls) for k in ("voice", "slot merge", "merge")}
+        slot_merges = f" + {count['slot merge']} slot merges" if count["slot merge"] else ""
+        print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + "
+              f"{count['merge']} POV merge{'' if count['merge'] == 1 else 's'} + 1 judge")
+        if count["merge"] and merge_note:
+            print(merge_note)
+        if not pages_on:
+            print(pov.PAGES_OFF_NOTE)
+        if any(v["engine"] for v in voices):
+            print("An outside engine counts as one call here. It makes more calls of its own.")
+        if args.answers:
+            print(f"Retrieval: {saved_mode} (sources come from the saved answers)")
+        else:
+            print(f"Retrieval: {args.retrieval} (run without --dry-run to search; "
+                  "ON requires every seat report to cite [S#] from real results)")
         return 0
 
     retrieval_mode = args.retrieval
     if retrieval_mode == "auto":
         configured = (os.environ.get("STORM_SEARCH_PROVIDER") or "none").lower()
         retrieval_mode = "off" if configured in {"", "none", "off"} else "on"
-    retriever = None
     all_sources = []
-    if retrieval_mode == "on":
+    if args.answers:
+        retrieval_mode, all_sources = saved_mode, saved_sources
+    elif retrieval_mode == "on":
         try:
             retriever = make_retriever(
                 provider=args.search_provider,
@@ -652,39 +748,82 @@ def main(argv=None):
                 if all(source.url != s.url for s in all_sources):
                     all_sources.append(source)
 
-    reports, usage = [], []
-    try:
-        for seat in seats:
-            for slot in lineup:
-                text, model, tokens, _ = run_slot(
-                    _seat_prompt(topic, seat, all_sources), slot, defaults,
-                    args.temperature, gen_max_tokens, args.timeout,
-                    args, bindings,
-                )
-                if retriever is not None:
-                    require_clean(text, all_sources, seat=seat["name"])
-                reports.append({
-                    "seat": seat["name"],
-                    "model": model,
-                    "findings": text,
-                    "sources": [s.to_dict() for s in all_sources],
-                })
-                usage.append({"seat": seat["name"], "model": model, "tokens": tokens})
-        text, _, _, _ = complete(
-            [{
-                "role": "user",
-                "content": _judge_prompt(topic, reports, all_sources or None) + JSON_HINT,
-            }],
-            judge, defaults, args.temperature, judge_max_tokens, args.timeout,
-            args, bindings,
+    grounded = all_sources if retrieval_mode == "on" else None
+    reports, pages, usage, synthesis_usage = [], [], [], []
+
+    def ask(pov_id, voice, messages):
+        """One voice's answer: a live call, or the saved one."""
+        if args.answers:
+            text, model = saved_answers[(pov_id, voice["voice"])]
+            return text, model, 0, "stop"
+        return complete(messages, voice["slot"], defaults, args.temperature, gen_max_tokens,
+                        args.timeout, args, bindings)
+
+    def synthesize(slot, prompt, step):
+        """One merge or judge call. Returns (parsed_or_None, text)."""
+        started = time.monotonic()
+        text, model, tokens, _ = complete(
+            [{"role": "user", "content": prompt}], slot, defaults, args.temperature,
+            judge_max_tokens, args.timeout, args, bindings,
         )
-        panel = validate_judge_panel(parse_panel_json(text), text)
-        if retriever is not None:
-            problems = verify_citations(
-                panel.get("synthesis", ""), all_sources, require_citation=False
+        synthesis_usage.append({"step": step, "model": model, "tokens": tokens,
+                                "seconds": round(time.monotonic() - started, 1)})
+        return parse_panel_json(text), text
+
+    def record(pov_id, seat, answer, **extra):
+        text, model, tokens, _ = answer
+        if not text.strip():
+            raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
+        if grounded is not None:
+            require_clean(text, all_sources, seat=seat["name"])
+        reports.append({
+            "seat": seat["name"],
+            "model": model,
+            "findings": text,
+            "sources": [s.to_dict() for s in all_sources],
+            "pov": pov_id,
+            **extra,
+        })
+        usage.append({"seat": seat["name"], "model": model, "tokens": tokens})
+        return reports[-1]
+
+    try:
+        for number, seat in enumerate(seats, 1):
+            pov_id = f"P{number}"
+            messages = _seat_prompt(topic, seat, all_sources, voices=len(voices) if pages_on else 1)
+            if not pages_on:
+                for index, slot in enumerate(lineup):
+                    members = [v for v in voices if v["slot_index"] == index]
+                    inner = []
+                    answer = run_slot(
+                        messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout,
+                        args, bindings, inner,
+                        ask=lambda i, _slot, m=members: ask(pov_id, m[i], messages),
+                    )
+                    for member, text in zip(members, inner):
+                        text["voice"] = member["voice"]
+                    record(pov_id, seat, answer, voice=None if inner else members[0]["voice"],
+                           engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
+                continue
+            mine = [
+                record(pov_id, seat, ask(pov_id, v, messages), voice=v["voice"], engine=v["engine"])
+                for v in voices
+            ]
+            if len(mine) == 1:
+                pages.append(pov.single_page(pov_id, seat, mine[0]))
+                continue
+            parsed, _ = synthesize(
+                merge_slot,
+                pov.merge_prompt(topic, seat, mine, kind, grounded) + json_hint(pov.page_schema(kind)),
+                "merge",
             )
-            if problems:
-                raise CitationError("judge synthesis: " + "; ".join(problems))
+            pages.append(pov.build_page(parsed, pov_id, seat, mine, kind, grounded))
+        if pages_on:
+            prompt = pov.judge_prompt(topic, seats, pages, reports, kind, grounded)
+            prompt += json_hint(pov.judge_schema(kind))
+        else:
+            prompt = _judge_prompt(topic, reports, grounded) + JSON_HINT
+        panel = finish_panel(*synthesize(judge, prompt, "judge"), pages if pages_on else None, kind, grounded)
     except (ValueError, RuntimeError) as exc:
         code = getattr(exc, "code", None) or "run_failed"
         print(
@@ -693,7 +832,10 @@ def main(argv=None):
                     "success": False,
                     "error": str(exc),
                     "code": code,
+                    "topic": topic,
                     "seat_reports": reports,
+                    "pov_pages": pages,
+                    "retrieval": {"mode": retrieval_mode, "sources": [s.to_dict() for s in all_sources]},
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -701,15 +843,24 @@ def main(argv=None):
         )
         return 1
 
+    merges = [u for u in synthesis_usage if u["step"] == "merge"]
+    merge_note = merge_note if merges else ""
     result = {
         "success": True,
+        "report": pov.render_report(topic, panel, pages if pages_on else None, kind, merge_note, grounded),
+        "topic": topic,
         "panel": panel,
+        **({"pov_pages": pages,
+            "merge": {"model": merges[0]["model"] if merges else None,
+                      "chosen_by": chosen_by if merges else None,
+                      "note": merge_note}} if pages_on else {}),
         "seat_reports": reports,  # raw reports, so you can validate before trusting the verdict
         "usage": usage,
+        "synthesis_usage": synthesis_usage,
         "budgets": {"generation": gen_max_tokens, "judge": judge_max_tokens},
         "retrieval": {
             "mode": retrieval_mode,
-            "top_k": args.top_k if retriever is not None else None,
+            "top_k": args.top_k if grounded is not None and not args.answers else None,
             "sources": [s.to_dict() for s in all_sources],
         },
     }
@@ -717,7 +868,8 @@ def main(argv=None):
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(output + "\n")
-        print(f"Wrote {args.out}")
+        print(f"Wrote {args.out}\n")
+        print(result["report"])
     else:
         print(output)
     return 0

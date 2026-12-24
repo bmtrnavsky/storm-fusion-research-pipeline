@@ -5,7 +5,7 @@ v0.6.0. Retrieval and a citation verifier are part of the loop: each seat retrie
 sources, cites them as `[S#]`, and the verifier checks every marker, URL, and quote
 against retrieved sources before you see the report. **Parent:** Stanford STORM (Shao et al., NAACL 2024)
 and Co-STORM (EMNLP 2024); the results in their papers are theirs, not this repo's.
-**Repo:** `bmtrnavsky/storm-fusion-research-pipeline`. **Version:** 0.6.4.
+**Repo:** `bmtrnavsky/storm-fusion-research-pipeline`. **Version:** 0.7.0.
 
 ## Identity
 
@@ -43,17 +43,23 @@ Past ~4 seats, use mode 2 or 3.
 
 Per-seat fanout mapping: MoA reference models are the seat's brain trust (lineups may differ
 per seat: shop-floor models for the associate, systems models for engineering). The MoA
-aggregator synthesizes the seat view. The panel judge synthesizes across seats.
+aggregator synthesizes inside the engine, so STORM sees one voice. STORM's own merge writes
+the POV page across voices. The panel judge synthesizes across POVs.
 
 **Nested fanout.** Mode 3 can fan out twice. The outer fanout is seats x lineup slots. A
 slot may itself be a Fusion or MoA call, which fans out again to its own models and merges
-them before returning one answer. Calls per run: seats x slots x inner models, plus one
-merge per slot, plus the judge. Hermes MoA allows one inner level only (a preset's
+them before returning one answer. That answer is one voice, and its inner dissent is not
+visible. Calls per run: seats x slots x inner models, plus one inner merge per engine slot,
+plus one POV merge per seat with more than one voice, plus the judge. Hermes MoA allows one inner level only (a preset's
 aggregator cannot be another MoA preset). A MoA preset as a slot
 (`provider: moa`) is unverified on the plugin path, so list the preset's
 reference models as separate slots.
 
-**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus the judge) and state the call count to the human before any live run.
+A `moa` block in a `run_panel.py` panel file is different: STORM runs it, so each reference
+model is its own voice on the POV page and nothing is hidden. Its aggregator writes the page
+when no `merge` model is set and every `moa` block names the same aggregator.
+
+**Cap and dry-run gate.** Max 12 seats x 4 slots per run (48 seat calls before inner models). Run `python run_panel.py <panel.json> --dry-run` first (on the plugin path, count by hand: seats x slots x inner models, plus a merge per engine slot, plus one POV merge per seat with more than one voice, plus the judge) and state the call count to the human before any live run.
 
 ## Cast rule (dynamic sizing)
 
@@ -79,9 +85,56 @@ shortcut ("greenlight", "go") proceeds as proposed.
    red-herring check, missing-seat check, unresolved-contradiction check. Findings go to
    the human. Then final polish.
 
+## POV pages
+
+Goal: when several models answer from one POV, no objection disappears before the human
+reads the report. Code lives in `pov_pages.py` and is shared by both paths.
+
+**Voices.** Every model that answers for a seat is a voice, labeled Voice A, Voice B, and so
+on in lineup order. The merge and judge prompts carry labels only. Model IDs that a voice
+writes about itself are blanked in those prompts, unless the question names that model. Two
+slots with the same model are two voices.
+
+**Merge.** One call per seat with more than one voice. It returns positions, recommendation,
+pros and cons (or findings and weak spots), and dissent. Code assigns dissent IDs: `P2-B1` is
+POV 2, Voice B, first objection. A claim with no valid `[S#]` marker is marked unverified by
+code, whatever the merge wrote.
+
+**Judge.** Reads the pages, or the raw answer for a POV with one voice. Same order. It
+returns `carried_dissent` (IDs) and `pov_dissent` (POVs that disagree with its
+recommendation, which get IDs like `P3-POV1`). Code restores the original dissent text by ID.
+
+**Stops the run** (code in the result):
+
+| Code | Cause |
+|---|---|
+| `missing_voice`, `unknown_voice`, `duplicate_voice` | positions do not list each voice exactly once |
+| `missing_dissent` | a voice or POV disagreed with no dissent entry |
+| `empty_dissent` | a dissent entry has no alternative or no reason |
+| `missing_pov`, `unknown_pov`, `duplicate_pov` | the judge's positions do not list each POV exactly once |
+| `dropped_dissent`, `unknown_dissent` | the judge's IDs do not match the pages |
+| `citation_mismatch` | a page or verdict fails the marker, URL or quote check |
+| `invalid_page` | the reply is not a usable page or verdict |
+
+A stopped run still returns every raw answer and finished page. Save the JSON from
+`run_panel.py` and pass it back with `--answers` to retry the merge and judge without paying again,
+once every voice has answered.
+
+**What code cannot check.** Whether the merge model read a voice correctly. The backstop is
+each voice's own closing `OBJECTIONS:` line, copied to the report word for word and turned
+into a dissent entry if the merge listed none for that voice.
+
+**One voice.** One model: "one model, no dissent possible." Outside engine: one voice, inner
+dissent not visible. Neither is ever reported as agreement. If the judge answers such a run in
+the old format, the run is accepted and the report says POV disagreement was not checked.
+
+**Off switch.** `pov_pages: false` or `--no-pov-pages` restores the previous judge prompt
+unchanged, and the report says dissent was not checked.
+
 ## Judge rules (the piece Stanford lacks)
 
 - The judge **recommends, the human decides.** The judge never closes a contested call.
+- Every dissent ID is carried forward. The judge never softens, rebuts or rules on a dissent.
 - Contradictions are reported with weights (which seats, what evidence), never averaged away.
 - Anything neither sourced nor human-confirmed stays `unverified` in the final document.
 - Ties and value judgments route to the human with the trade stated plainly.

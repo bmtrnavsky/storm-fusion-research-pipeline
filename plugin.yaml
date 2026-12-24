@@ -1,6 +1,6 @@
 name: storm-fusion-research
-version: 0.6.4
-description: "Human-gated perspective-panel research: seats retrieve, cite, and verify before the judge runs"
+version: 0.7.0
+description: "Human-gated perspective-panel research: seats retrieve, cite, and verify, and every dissent reaches the report"
 author: Brad Trnavsky
 license: MIT
 homepage: https://github.com/bmtrnavsky/storm-fusion-research-pipeline

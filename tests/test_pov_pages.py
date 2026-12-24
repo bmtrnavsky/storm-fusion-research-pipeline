@@ -539,6 +539,16 @@ def test_none_is_not_an_objection_and_a_missing_line_is_flagged(go):
     assert "Voice B" in res["report"] and "did not state its objections" in res["report"]
 
 
+def test_every_line_of_a_multi_line_objection_is_kept():
+    import pov_pages
+
+    said = pov_pages.own_words(
+        "## Objections\nearly heading\nBOTTOM LINE: Wait.\nOBJECTIONS:\nObjection: no permit.\nObjection: no budget."
+    )
+    assert said == {"bottom_line": "Wait.", "objections": "Objection: no permit. Objection: no budget."}
+    assert pov_pages.own_words("OBJECTIONS: No fire exit.\nBOTTOM LINE: Stop.")["objections"] == "No fire exit."
+
+
 # --- replay ---------------------------------------------------------------------------
 
 
@@ -555,6 +565,19 @@ def test_saved_answers_replay_through_both_paths(tmp_path, monkeypatch, capsys, 
     assert "ONE" in calls[0]["prompt"] and "TWO" in calls[0]["prompt"]
     out = dry(tmp_path, capsys, spec(), *argv)
     assert "Total calls: 2 = 0 voice answers + 1 POV merge + 1 judge" in out
+
+
+def test_out_prints_the_readable_report(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_panel, "complete", lambda messages, slot, *a, **k: (
+        json.dumps(page()) if "merging" in messages[0]["content"][:200]
+        else json.dumps(verdict()) if "panel judge" in messages[0]["content"][:200] else "Answer.",
+        slot["model"], 1, "stop"))
+    f, out = tmp_path / "p.json", tmp_path / "out.json"
+    f.write_text(json.dumps(spec()), encoding="utf-8")
+    assert run_panel.main([str(f), "--base-url", "https://api.example.test", "--out", str(out)]) == 0
+    shown = capsys.readouterr().out
+    assert shown.index("## Recommendation") < shown.index("## Dissent") and WHY in shown
+    assert json.loads(out.read_text(encoding="utf-8"))["seat_reports"]
 
 
 def test_saved_answers_from_another_cast_are_refused(tmp_path, monkeypatch, capsys):
