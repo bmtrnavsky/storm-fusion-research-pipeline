@@ -408,7 +408,7 @@ def test_a_quote_is_widened_to_the_whole_sentence(quote, text, shown):
     ("publish the post as it is now", "I would not do any of these:\n- wait a month\n- publish the post as it is now\n",
      "I would not do any of these: publish the post as it is now"),
     ("publish the post as it is now", "## What I refuse\n\n1. Wait a month.\n2. Publish the post as it is now.",
-     "What I refuse Publish the post as it is now."),
+     "What I refuse: Publish the post as it is now."),
     ("ship the new version on Monday", "Heading line\n\nShip the new version on Monday.", "Ship the new version on Monday."),
     ("ship the new version on Monday", "It is risky.\nShip the new version on Monday.", "Ship the new version on Monday."),
 ])
