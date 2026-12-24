@@ -1490,3 +1490,9 @@ def test_the_cli_counts_moa_models_toward_the_cap(tmp_path, monkeypatch, capsys)
 def test_more_plain_words_for_consensus(go, claim):
     res, _ = go(spec(models=("model-a",)), judged=verdict(conflicts=[], povs=[{"pov": "P1", "view": claim}]))
     assert res["code"] == "false_consensus"
+
+
+def test_a_title_does_not_run_into_the_quote():
+    text = "## What I would test first\n- Approve the merger without an audit today.\n"
+    assert brief.find_quote("approve the merger without an audit", text) == (
+        "What I would test first: Approve the merger without an audit today.")

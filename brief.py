@@ -583,7 +583,8 @@ def _lead_in(text: str, start: int) -> str:
             wrapped.insert(0, line)
     if wrapped and not (wrapped[0][:2] in ("  ", "\t") and len(wrapped) == 1 and leads):
         leads.append(_last_sentence(wrapped))
-    return " ".join(reversed(leads))
+    # A title has no mark of its own, so a colon keeps it from running into the quote.
+    return " ".join(x if re.search(r"[.!?:;,\u2014][*_\"')\]]*$", x) else f"{x}:" for x in reversed(leads))
 
 
 def find_quote(quote: str, text: str) -> str | None:
