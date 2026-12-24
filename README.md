@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-829%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-835%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 A grounded AI research panel: one question, several seats, one judge, one human.
@@ -122,8 +122,10 @@ another voice found, and it may not cite it. No setup is needed beyond the web t
 - **Facts from you** go in `context`. Every voice gets those, and they do not count as research.
 - `retrieval: false` turns research off. Every claim is then unverified.
 
-`run_panel.py` cannot do this yet. It still runs one search per seat and gives every voice the same list, so
-use the Hermes tool when you want independent research. For the command line, each seat's query is a search string, not the panel prose: the topic first, then the words
+There is no shared list, on either path, and no setting that makes one. On the command line each model picks its
+own searches too, through the backend you configure. It gets that backend's search results, not whole pages.
+With one model on the panel, code writes one search per seat instead, and each seat sees only its own results.
+That query is a search string, not the panel prose: the topic first, then the words
 that make that seat distinct, inside a hard character budget (`retrieval.compose_query`).
 
 ## What the verifier enforces
@@ -371,7 +373,7 @@ Four public MIT projects, each usable on its own:
 | [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
 | [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
 
-_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (829 passed)._
+_README checked 2026-12-24: in-repo doc links and the example commands. Test count is the pytest run on 2026-12-24 (835 passed)._
 
 ## Built by
 

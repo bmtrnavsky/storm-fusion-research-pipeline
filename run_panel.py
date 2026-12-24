@@ -85,6 +85,7 @@ import uuid
 
 if __package__:
     from . import brief as pov
+    from . import research as own
     from .parallel import CallTimeout, Clock, RunTimeout, bounded, check_parallel, run_jobs
     from .panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
@@ -106,6 +107,7 @@ if __package__:
     from .retrieval import RetrievalError, Source, check_top_k, compose_query, make_retriever, redact
 else:  # run as a script (python run_panel.py) or imported top-level by tests
     import brief as pov
+    import research as own
     from parallel import CallTimeout, Clock, RunTimeout, bounded, check_parallel, run_jobs
     from panel import (
         JUDGE_DEFAULT_MAX_TOKENS,
@@ -531,15 +533,17 @@ def _read_answers(saved, topic, seats, voices, defaults, retrieval):
                else "it lists sources"), code="bad_answers_file")
     if mode == "on" and not sources:
         raise PanelError("the answers file has the citation check on but lists no sources", code="bad_answers_file")
-    found = {}
+    found, shelves = {}, {}
     for report in saved.get("seat_reports") or []:
         for answer in report.get("inner_answers") or [report]:
+            shelves[(report.get("pov"), answer.get("voice"))] = (
+                answer.get("sources") or report.get("sources"), answer.get("searches") or report.get("searches"))
             text = answer.get("original") or answer.get("findings")
             if mode == "off" and (report.get("rejected") or answer.get("rejected")):
                 text = None  # nothing would check it again
             found[(report.get("pov"), answer.get("voice"))] = (report.get("seat"), answer.get("model"), text)
     problems = [] if saved.get("topic") == topic else ["the topic differs"]
-    answers = {}
+    answers, owned, looked = {}, {}, {}
     for number, seat in enumerate(seats, 1):
         for voice in voices:
             key = (f"P{number}", voice["voice"])
@@ -549,15 +553,22 @@ def _read_answers(saved, topic, seats, voices, defaults, retrieval):
             ):
                 problems.append(f"no matching answer for {key[0]} {seat['name']}, {key[1]}")
             answers[key] = (text, model)
+            shelf, searches = shelves.get(key) or (None, None)
+            numbers = [s.get("number") for s in shelf or [] if isinstance(s, dict)]
+            # A file from before each voice had its own pages has no numbers: every page was shared then.
+            owned[key] = [n for n in numbers if type(n) is int and 1 <= n <= len(sources)] or list(range(1, len(sources) + 1))
+            looked[key] = [q for q in searches if isinstance(q, str)] if isinstance(searches, list) else []
     if problems:
         raise PanelError("cannot replay these answers: " + "; ".join(problems), code="bad_answers_file")
-    return answers, sources, mode
+    return answers, sources, mode, (owned, looked)
 
 
-def plan_calls(seats, lineup, voices, judge, *, brief_on, replay):
+def plan_calls(seats, lineup, voices, judge, *, brief_on, replay, research=False):
     """Every call a run would make, as (kind, label, slot). --dry-run counts these."""
     calls = []
     for seat in seats:
+        if not replay and research:
+            calls += [("research", f"{seat['name']} [{v['voice']}] picks its searches", v["slot"]) for v in voices]
         if not replay:
             calls += [("voice", f"{seat['name']} [{v['voice']}]", v["slot"]) for v in voices]
         if not brief_on:
@@ -743,16 +754,19 @@ def main(argv=None):
         judge_max_tokens = judge_budget(
             judge_max_tokens, args.judge_max_tokens is not None, len(seats) * len(voices)
         )
-    saved_answers, saved_sources, saved_mode = {}, [], None
+    saved_answers, saved_sources, saved_mode, saved_owned = {}, [], None, ({}, {})
     if args.answers:
         try:
-            saved_answers, saved_sources, saved_mode = load_answers(
+            saved_answers, saved_sources, saved_mode, saved_owned = load_answers(
                 args.answers, topic, seats, voices, defaults, retrieval_mode
             )
         except (OSError, ValueError, PanelError) as exc:
             code = getattr(exc, "code", None) or "bad_answers_file"
             print(json.dumps({"success": False, "error": str(exc), "code": code}, indent=2))
             return 1
+
+    # Several models in one seat would all get the same search from code, so each one picks its own.
+    planning = retrieval_mode == "on" and len(voices) > 1 and not args.answers
 
     if args.dry_run:
         if not args.answers:
@@ -765,14 +779,15 @@ def main(argv=None):
         else:
             print(_judge_prompt(topic, []) + JSON_HINT)
         print("=== planned calls (models, endpoints, key vars -- keys are never printed) ===")
-        calls = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers))
+        calls = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers), research=planning)
         for _, name, slot in calls:
             endpoint = (slot.get("base_url") or defaults["base_url"] or "").strip().rstrip("/") or "(unset)"
             print(f"- {name}: model={slot.get('model') or defaults['model'] or '(none)'} endpoint={endpoint} "
                   f"key_env={slot.get('api_key_env') or defaults['api_key_env'] or '(none)'}")
-        count = {k: sum(c[0] == k for c in calls) for k in ("voice", "slot merge")}
+        count = {k: sum(c[0] == k for c in calls) for k in ("voice", "slot merge", "research")}
+        picks = f" + {count['research']} to pick searches" if count["research"] else ""
         slot_merges = f" + {count['slot merge']} slot merges" if count["slot merge"] else ""
-        print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges} + 1 judge")
+        print(f"\nTotal calls: {len(calls)} = {count['voice']} voice answers{slot_merges}{picks} + 1 judge")
         print(f"Calls run {workers} at once. The whole run stops at {clock.limit / 60:g} minutes.")
         if brief_on:
             one = len({pov.model_name(v["slot"].get("model") or defaults["model"]) for v in voices}) == 1
@@ -789,9 +804,9 @@ def main(argv=None):
                   "ON requires every seat report to cite [S#] from real results)")
         return 0
 
-    all_sources = []
+    retriever = None
     if args.answers:
-        retrieval_mode, all_sources = saved_mode, saved_sources
+        retrieval_mode = saved_mode
     elif retrieval_mode == "on":
         try:
             retriever = make_retriever(
@@ -809,36 +824,21 @@ def main(argv=None):
                 "error": "retrieval is on but STORM_SEARCH_PROVIDER/URL are not set",
             }, indent=2))
             return 1
-        for seat in seats:
-            try:
-                clock.allow(1)
-                found = retriever.search(
-                    compose_query(topic, seat["name"], seat.get("brief", "")),
-                    top_k=args.top_k,
-                )
-            except (RetrievalError, RunTimeout) as exc:
-                print(json.dumps({"success": False, "error": redact(exc), "code": exc.code}, indent=2))
-                return 1
-            except Exception as exc:
-                print(json.dumps({"success": False, "error": redact(exc), "code": "retrieval_failed"}, indent=2))
-                return 1
-            if not found:
-                print(json.dumps({
-                    "success": False,
-                    "code": "retrieval_failed",
-                    "error": f"retrieval returned no sources for seat {seat['name']!r}",
-                }, indent=2))
-                return 1
-            for source in found:
-                if all(source.url != s.url for s in all_sources):
-                    all_sources.append(source)
-
-    grounded = all_sources if retrieval_mode == "on" else None
+    grounded = retrieval_mode == "on"
+    context = " ".join(str(spec.get("context") or "").split())
+    # Every voice has its own shelf of pages. No voice ever sees another's.
+    readers = [(n, seat, voice) for n, seat in enumerate(seats, 1) for voice in voices]
+    desk = own.Desk(topic, [(seat, str(v["slot"].get("model") or defaults["model"] or "")) for _, seat, v in readers],
+                    context, retriever, None, args.top_k)
+    if args.answers:
+        desk.everything = saved_sources
+        desk.owned = [saved_owned[0][(f"P{n}", v["voice"])] for n, _, v in readers]
+        for (n, _, v), note in zip(readers, desk.notes):
+            note["queries"] = saved_owned[1][(f"P{n}", v["voice"])]
     reports, usage, synthesis_usage = [], [], []
     judge_timeout = max(args.timeout, JUDGE_TIMEOUT_SECONDS)
-    clock.done("retrieval")
 
-    retried, model_notes = [], []
+    retried, model_notes, planned = [], [], []
 
     def timed(messages, slot, max_tokens, seconds, judging=False):
         """One call that cannot outlast its own limit or the run's."""
@@ -873,15 +873,37 @@ def main(argv=None):
     asked = [(n, seat, item) for n, seat in enumerate(seats, 1) for item in (voices if brief_on else lineup)]
     slots, spent = [None] * len(asked), [None] * len(asked)
 
-    def record(index, answer, **extra):
+    def look_up(index):
+        """One voice picks its searches and reads the results. Nobody else sees them."""
+        _, seat, voice = readers[index]
+
+        def plan(prompt):
+            text, model, tokens, _ = timed([{"role": "user", "content": prompt}], voice["slot"], gen_max_tokens, args.timeout)
+            planned.append({"seat": seat["name"], "model": model, "tokens": tokens, "step": "pick searches"})
+            return text
+
+        clock.allow(1)
+        desk.look_up(index, plan if planning else None)
+
+    def question(seat, indexes, closing):
+        """The seat's question with only these voices' own pages under it."""
+        if not grounded:
+            return _seat_prompt(topic, seat, closing=closing)
+        numbers = sorted({n for i in indexes for n in desk.owned[i]})
+        listed = pov._fenced(own.listing(desk.everything, numbers, full=True))
+        return _seat_prompt(topic, seat, listed, closing=closing, listed=listed)
+
+    def record(index, answer, indexes, **extra):
         """Keep the answer first, then check it, so nothing paid for is lost."""
+        numbers = sorted({n for i in indexes for n in desk.owned[i]}) if grounded else []
         number, seat, _ = asked[index]
         text, model, tokens, _ = answer
         report = slots[index] = {
             "seat": seat["name"],
             "model": model,
             "findings": text,
-            "sources": [s.to_dict() for s in all_sources],
+            "sources": own.brief_list(desk.everything, numbers),
+            **({"searches": [q for i in indexes for q in desk.notes[i]["queries"]]} if grounded else {}),
             "pov": f"P{number}",
             **extra,
         }
@@ -889,8 +911,8 @@ def main(argv=None):
         if not text.strip():
             report["rejected"] = "empty answer"
             raise PanelError(f"seat '{seat['name']}' returned an empty report", code="empty_seat_report")
-        if grounded is not None:
-            check_answer(report, all_sources, seat["name"])
+        if grounded:
+            check_answer(report, own.only(desk.everything, numbers), seat["name"], numbers)
 
     def guarded(job, index):
         try:
@@ -901,20 +923,21 @@ def main(argv=None):
 
     def answer_voice(index):
         number, seat, voice = asked[index]
-        messages = _seat_prompt(topic, seat, all_sources, closing=True)
-        record(index, ask(f"P{number}", voice, messages), voice=voice["voice"], engine=voice["engine"])
+        messages = question(seat, [index], True)
+        record(index, ask(f"P{number}", voice, messages), [index], voice=voice["voice"], engine=voice["engine"])
 
     def answer_slot(index):
         """Brief off: one report per lineup slot, merged in prose when it is a moa slot."""
         number, seat, slot = asked[index]
         pov_id = f"P{number}"
-        messages = _seat_prompt(topic, seat, all_sources)
         members = [v for v in voices if v["slot_index"] == index % len(lineup)]
+        mine = [(number - 1) * len(voices) + voices.index(v) for v in members]
+        messages = question(seat, mine, False)  # only the merge sees what all of its own models found
         inner = []
         try:
             answer = run_slot(
                 messages, slot, defaults, args.temperature, gen_max_tokens, args.timeout, args, bindings,
-                inner, ask=lambda i, _slot: ask(pov_id, members[i], messages),
+                inner, ask=lambda i, _slot: ask(pov_id, members[i], question(seat, [mine[i]], False)),
             )
         except Exception as exc:
             if inner:  # the slot merge failed, but these answers are paid for
@@ -924,11 +947,22 @@ def main(argv=None):
         finally:
             for member, text in zip(members, inner):
                 text["voice"] = member["voice"]
-        record(index, answer, voice=None if inner else members[0]["voice"],
+                if grounded:
+                    text["sources"] = own.brief_list(desk.everything, desk.owned[mine[members.index(member)]])
+        record(index, answer, mine, voice=None if inner else members[0]["voice"],
                engine=pov.is_engine(slot), **({"inner_answers": inner} if inner else {}))
 
     documents = {}
     try:
+        if grounded and not args.answers:
+            try:
+                run_jobs([lambda i=i: guarded(look_up, i) for i in range(len(readers))], workers)
+            finally:
+                usage.extend(planned)
+                clock.done("retrieval")
+            desk.close()
+        else:
+            clock.done("retrieval")
         job = answer_voice if brief_on else answer_slot
         try:
             run_jobs([lambda i=i: guarded(job, i) for i in range(len(asked))], workers)
@@ -937,22 +971,33 @@ def main(argv=None):
             usage.extend(filter(None, spent))
             clock.done("answers")
         hidden = {}
+        cited = desk.cited(reports) if grounded else []
+        sources = own.only(desk.everything, cited) if grounded else None
+        listed = own.listing(desk.everything, cited, full=False) if grounded else ""
         if brief_on:
-            prompt = pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden)
+            prompt = pov.judge_prompt(topic, seats, reports, kind, importance, sources, hidden, listed)
             prompt += json_hint(pov.judge_schema(kind))
         else:
-            prompt = _judge_prompt(topic, reports, grounded) + JSON_HINT
+            prompt = _judge_prompt(topic, reports, sources, listed) + JSON_HINT
         reply = ask_judge(prompt)
         clock.done("judge")
-        panel = finish_panel(*reply, topic, seats, reports, kind, grounded, hidden, brief_on)
-        planned = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers))
+        panel = finish_panel(*reply, topic, seats, reports, kind, sources, hidden, brief_on)
+        for text in own.texts(panel) if grounded else []:
+            own.check_own(text, cited, "judge's brief")
+        planned = plan_calls(seats, lineup, voices, judge, brief_on=brief_on, replay=bool(args.answers), research=planning)
         stem = os.path.splitext(args.out)[0] if args.out else ""
         documents = pov.finish(
-            topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
+            topic, panel, seats, reports, kind, importance, desk.everything, brief_on=brief_on,
             appendix_name=os.path.basename(f"{stem}-appendix.md") if stem else "",
             timing=clock.report(), calls=len(planned) + len(retried),
-            notes=[f"Asked again after a stall: {', '.join(retried)}." if retried else "", pov.quotes_note(reports), *dict.fromkeys(model_notes)],
+            notes=[own.overlap_note(desk.overlap()) if grounded else "", f"Asked again after a stall: {', '.join(retried)}." if retried else "", pov.quotes_note(reports), *dict.fromkeys(model_notes)],
         )
+        if grounded and not args.answers:
+            per_slot = [[(n - 1) * len(voices) + voices.index(v) for v in voices if v["slot_index"] == s]
+                        for n in range(1, len(seats) + 1) for s in range(len(lineup))]
+            groups = [[i] for i in range(len(readers))] if brief_on else per_slot
+            documents["appendix"] += own.log(reports, [
+                {k: [x for i in group for x in desk.notes[i][k]] for k in ("queries", "sources", "problems")} for group in groups])
         documents["warnings"] += [n for n in dict.fromkeys(model_notes) if "was asked for" in n]
     except Exception as exc:  # any failure still returns the answers already paid for
         code = getattr(exc, "code", None) or "run_failed"
@@ -965,7 +1010,7 @@ def main(argv=None):
                     "topic": topic,
                     "seat_reports": reports,
                     "timing": clock.report(),
-                    "retrieval": {"mode": retrieval_mode, "sources": [s.to_dict() for s in all_sources]},
+                    "retrieval": {"mode": retrieval_mode, "sources": [s.to_dict() for s in desk.everything]},
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -989,8 +1034,9 @@ def main(argv=None):
         "budgets": {"generation": gen_max_tokens, "judge": judge_max_tokens},
         "retrieval": {
             "mode": retrieval_mode,
-            "top_k": args.top_k if grounded is not None and not args.answers else None,
-            "sources": [s.to_dict() for s in all_sources],
+            **({"overlap": desk.overlap()} if grounded else {}),
+            "top_k": args.top_k if grounded and not args.answers else None,
+            "sources": [s.to_dict() for s in desk.everything],
         },
     }
     output = json.dumps(result, indent=2, ensure_ascii=False)

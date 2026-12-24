@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import re
 import threading
+import urllib.request
 
 import pytest
-from helpers import FakeCtx, LLMResult
+from helpers import FakeCtx, LLMResult, RecordingOpener
 from retrieval import RetrievalError, Source
 from test_brief import verdict
 
 import panel
 import research
+import run_panel
 
 SEATS = [{"name": "ops", "brief": "You run the floor.", "questions": ["Does it hold?"]}, {"name": "hr", "brief": "You hire."}]
 
@@ -192,19 +194,123 @@ def test_one_failed_search_or_unreadable_page_is_reported_not_hidden():
     assert "rate limited" in res["appendix"] and "extract down" in res["appendix"]
 
 
-@pytest.mark.parametrize("off", [{"retrieval": False}, {"brief": False}])
-def test_research_can_be_off(off):
-    host = Host(answer=lambda s, m, t: "Fine.\nBOTTOM LINE: Yes.\nOBJECTIONS: none",
-                judged=(lambda p: {"seat_reports": [{"seat": "ops"}], "synthesis": "ok", "contradictions": [], "unresolved": []}) if "brief" in off else None)
-    go(host, **off)
-    assert not host.web and not host.of("plan")
+def test_research_can_be_off():
+    host = Host(answer=lambda s, m, t: "Fine.\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
+    assert go(host, retrieval=False)["success"] and not host.web and not host.of("plan")
+
+
+def test_with_the_brief_off_every_voice_still_researches():
+    host = Host(judged=lambda p: {"seat_reports": [{"seat": "ops", "findings": "f"}], "synthesis": "ok", "contradictions": [], "unresolved": []})
+    res = go(host, brief=False)
+    assert res["success"], res
+    assert len(host.of("plan")) == 4 and res["retrieval"]["overlap"]["pages"] == 5
 
 
 def test_there_is_no_way_to_ask_for_one_shared_list():
     assert not {"research", "retriever", "sources"} & set(panel.PANEL_TOOL_SCHEMA["parameters"]["properties"])
     host = Host()
     res = go(host, retrieval=True, top_k=3)
-    assert res["success"] and len(host.of("plan")) == 4 and "overlap" in res["retrieval"]
+    assert res["success"] and len(host.of("plan")) == 4 and res["retrieval"]["overlap"]["voices"] == 4
+
+
+class PerQuery:
+    """A search backend that finds a different page for every query."""
+
+    def __init__(self):
+        self.queries = []
+
+    def search(self, query, top_k=5):
+        self.queries.append(query)
+        return [Source(f"About {query}", f"https://x.test/{query.replace(' ', '-')}", f"short {query}")]
+
+
+def test_host_code_with_its_own_search_gets_no_shared_list_either():
+    search, host = PerQuery(), Host()
+    host.dispatch_tool = None
+    res = go(host, retriever=search)
+    assert res["success"], res
+    for _, seat, model, text in host.of("answer"):
+        assert sorted(re.findall(r"\[S\d+\] About (.+?) \u2014", text)) == sorted([f"{seat} {model} evidence", "common topic"])
+
+
+def test_one_model_still_gives_each_seat_its_own_pages():
+    search = PerQuery()
+    host = Host(answer=lambda s, m, t: f"Fine [S{re.findall(r'.S(\d+). About', t)[0]}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
+    host.dispatch_tool = None
+    res = go(host, retriever=search, lineup=[{"model": "m-a"}])
+    assert res["success"] and not host.of("plan") and len(set(search.queries)) == 2
+    shown = [set(re.findall(r"\[S(\d+)\] About", c[3])) for c in host.of("answer")]
+    assert shown[0].isdisjoint(shown[1])
+
+
+def cli(tmp_path, monkeypatch, capsys, *argv, **extra):
+    search, bodies = PerQuery(), []
+
+    def factory(body):
+        text, model = body["messages"][0]["content"], body["model"]
+        if "panel judge" in text[:200]:
+            kind = "judge"
+            out = json.dumps(verdict(pros=[{"point": "Orders stop late.", "source": ""}])(text) if extra.get("brief", True) else
+                             {"seat_reports": [{"seat": "ops", "findings": "f"}], "synthesis": "ok", "contradictions": [], "unresolved": []})
+        else:
+            seat = text.split("You are the ")[1].split(" seat on")[0] if "You are the aggregator" not in text[:80] else "merge"
+            kind = "plan" if "about to do your own research" in text else "merge" if seat == "merge" else "answer"
+            own = re.findall(rf"\[S(\d+)\] About {seat} {model}", text) or re.findall(r"\[S(\d+)\] About", text)
+            out = f"SEARCH: {seat} {model} evidence" if kind == "plan" else (
+                f"The plan holds up well enough [S{own[0]}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
+        bodies.append((kind, model, text))
+        return {"model": model, "choices": [{"message": {"content": out}, "finish_reason": "stop"}], "usage": {"total_tokens": 7}}
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: RecordingOpener(factory))
+    monkeypatch.setattr(run_panel, "make_retriever", lambda **k: search)
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps({"topic": "Add a second packing station?", "seats": SEATS, "lineup": [{"model": "m-a"}, {"model": "m-b"}],
+                             "judge": {"model": "judge-model"}, **extra}), encoding="utf-8")
+    run_panel.main([str(f), "--base-url", "https://api.example.test", "--retrieval", "on", *argv])
+    out = capsys.readouterr().out
+    return (out if "--dry-run" in argv else json.loads(out)), bodies
+
+
+def test_the_command_line_gives_every_voice_its_own_research(tmp_path, monkeypatch, capsys):
+    res, bodies = cli(tmp_path, monkeypatch, capsys, context="Brad has 5-6 hours a week.")
+    assert res["success"], res
+    assert [k for k, *_ in bodies].count("plan") == 4 and "Model calls: 9." in res["appendix"]
+    for kind, _, text in bodies:
+        if kind == "answer":
+            assert len(re.findall(r"\[S\d+\] About", text)) == 1
+        assert "5-6 hours a week" in text
+    assert res["retrieval"]["overlap"] == {"voices": 4, "pages": 4, "read_by_more_than_one": 0, "found_by_one_voice_only": 4}
+    assert "## What each voice looked up" in res["appendix"]
+
+
+def test_the_dry_run_counts_the_research_calls(tmp_path, monkeypatch, capsys):
+    out, bodies = cli(tmp_path, monkeypatch, capsys, "--dry-run")
+    assert "Total calls: 9 = 4 voice answers + 4 to pick searches + 1 judge" in out and not bodies
+
+
+def test_replay_keeps_each_voice_to_its_own_pages(tmp_path, monkeypatch, capsys):
+    first, _ = cli(tmp_path, monkeypatch, capsys)
+    saved = tmp_path / "saved.json"
+    saved.write_text(json.dumps(first), encoding="utf-8")
+    again, bodies = cli(tmp_path, monkeypatch, capsys, "--answers", str(saved))
+    assert again["success"] and [k for k, *_ in bodies] == ["judge"]
+    assert again["seat_reports"] == first["seat_reports"] and again["retrieval"]["overlap"] == first["retrieval"]["overlap"]
+    mine = first["seat_reports"][0]["sources"][0]["number"]
+    other = next(s["number"] for r in first["seat_reports"][1:] for s in r["sources"] if s["number"] != mine)
+    first["seat_reports"][0]["findings"] = f"Stolen [S{other}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none"
+    saved.write_text(json.dumps(first), encoding="utf-8")
+    bad, _ = cli(tmp_path, monkeypatch, capsys, "--answers", str(saved))
+    assert bad["code"] == "citation_mismatch" and "never shown" in bad["error"]
+
+
+def test_with_the_brief_off_models_inside_one_slot_do_not_share_pages(tmp_path, monkeypatch, capsys):
+    slot = {"moa": {"reference_models": [{"model": "m-a"}, {"model": "m-b"}], "aggregator": {"model": "agg"}}}
+    res, bodies = cli(tmp_path, monkeypatch, capsys, brief=False, lineup=[slot])
+    assert res["success"], res
+    for kind, _, text in bodies:
+        if kind == "answer":
+            assert len(re.findall(r"\[S\d+\] About", text)) == 1
+    assert res["appendix"].count("evidence, https://x.test/") == 4
 
 
 @pytest.mark.parametrize("text, want", [

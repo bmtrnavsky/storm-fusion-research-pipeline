@@ -92,6 +92,8 @@ def run(path, tmp_path, monkeypatch, capsys, sp, *, voices=None, judged=None, re
     calls = []
 
     def reply(kind, model, prompt):
+        if "about to do your own research" in prompt:  # not an answer; test_independent_research.py covers it
+            return "SEARCH: packing station throughput"
         calls.append({"kind": kind, "model": model, "prompt": prompt})
         if kind == "voice":
             return voices.get(model, "Answer from the seat [S1]." if retrieval and voices else
@@ -1332,7 +1334,7 @@ def test_one_bad_citation_does_not_throw_away_the_whole_run(hermes_go):
     assert "floods" not in calls[-1]["prompt"] and "floods" not in res["report"]
     assert report["refused_answers"][0]["findings"] == BAD_THEN and report["refused_answers"][0]["reason"]
     appendix = res["appendix"]
-    assert "model-b answered again for associate" in appendix and "Model calls: 4" in appendix
+    assert "model-b answered again for associate" in appendix and "Model calls: 6" in appendix
     assert "refused_answers" not in res["seat_reports"][0]
 
 
@@ -1348,7 +1350,7 @@ def test_a_second_bad_citation_stops_the_run(hermes_go):
 def test_the_first_answers_tokens_still_count(hermes_go):
     res, _ = hermes_go(spec(), voices=Turns({"model-b": [BAD_THEN, GOOD], "model-a": [GOOD]}), retrieval=True)
     once, twice = (u["tokens"] for u in res["usage"])
-    assert twice == 2 * once
+    assert twice - once == 10  # the refused answer, on top of picking searches and one answer
 
 
 def test_a_refused_answer_cannot_carry_hidden_text_out_of_hermes(tmp_path, monkeypatch, capsys):

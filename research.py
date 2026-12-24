@@ -16,10 +16,10 @@ from typing import Any
 
 if __package__:
     from .citations import CitationError, extract_citations, normalize_url
-    from .retrieval import RetrievalError, Source, redact
+    from .retrieval import RetrievalError, Source, compose_query, redact
 else:
     from citations import CitationError, extract_citations, normalize_url
-    from retrieval import RetrievalError, Source, redact
+    from retrieval import RetrievalError, Source, compose_query, redact
 
 MAX_QUERIES = 4  # searches one voice may ask for
 RESULTS_PER_QUERY = 5
@@ -92,22 +92,25 @@ def read_plan(text: str) -> list[str]:
     return list(dict.fromkeys(q for q in queries if len(q) > 2))[:MAX_QUERIES]
 
 
-def find(queries: list[str], searcher: Any, reader: Any) -> tuple[list[Source], list[str]]:
+def find(queries: list[str], searcher: Any, reader: Any, top_k: int = RESULTS_PER_QUERY) -> tuple[list[Source], list[str]]:
     """(sources, problems) for one voice. The best hits of each search are read in full."""
-    ranked, problems = [], []
+    ranked, problems, broken = [], [], None
     for query in queries:
         try:
-            ranked.append(list(searcher.search(query, top_k=RESULTS_PER_QUERY) or []))
+            ranked.append(list(searcher.search(query, top_k=top_k) or []))
         except Exception as exc:  # one failed search is reported; the voice still has the others
+            broken = exc
             problems.append(redact(f"search {query!r}: {exc}")[:300])
     found: dict[str, Source] = {}
-    for place in range(RESULTS_PER_QUERY):  # first hit of every search, then the second hits
+    for place in range(top_k):  # first hit of every search, then the second hits
         for hits in ranked:
-            if place < len(hits) and len(found) < MAX_FOUND:
+            if place < len(hits) and len(found) < max(MAX_FOUND, top_k):
                 found.setdefault(normalize_url(hits[place].url), hits[place])
     sources = list(found.values())
+    if not sources and broken is not None and not ranked:
+        raise broken
     if not sources:
-        raise RetrievalError("found nothing. " + ("; ".join(problems) or "Its searches returned no pages."))
+        raise RetrievalError("retrieval returned no sources")
     if reader is not None:
         try:
             pages = reader.read([s.url for s in sources[:MAX_PAGES]])
@@ -116,6 +119,55 @@ def find(queries: list[str], searcher: Any, reader: Any) -> tuple[list[Source], 
             problems.append(redact(f"reading pages: {exc}")[:300])
         sources = [Source(title=s.title, url=s.url, snippet=s.snippet, content=pages.get(s.url) or s.content) for s in sources]
     return sources, problems
+
+
+class Desk:
+    """The research of one run. Every voice has its own shelf, and no voice sees another's."""
+
+    def __init__(self, topic: str, asked: list[tuple[dict, str]], context: str, searcher: Any, reader: Any, top_k: int):
+        self.topic, self.asked, self.context = topic, asked, context
+        self.searcher, self.reader, self.top_k = searcher, reader, top_k
+        self.notes = [{"queries": [], "sources": [], "problems": []} for _ in asked]
+        self.everything: list[Source] = []
+        self.owned: list[list[int]] = []
+
+    def look_up(self, index: int, ask: Any = None) -> None:
+        """One voice's searches. ``ask`` puts the planning question to its model."""
+        seat, who = self.asked[index]
+        mine = self.notes[index]
+        fallback = compose_query(self.topic, seat["name"], seat.get("brief") or "")
+        if ask is None:
+            mine["queries"] = [fallback]
+        else:
+            mine["queries"] = read_plan(ask(plan_prompt(self.topic, seat, self.context)))
+            if not mine["queries"]:
+                mine["queries"] = [fallback]
+                mine["problems"].append("gave no searches, so code searched the topic for it")
+        try:
+            mine["sources"], problems = find(mine["queries"], self.searcher, self.reader, self.top_k)
+        except RetrievalError as exc:
+            raise RetrievalError(f"{exc} for seat {seat['name']!r}" + (f" ({who})" if who else "")) from None
+        except Exception as exc:  # a bug in a search adapter still fails closed
+            raise RetrievalError(redact(exc)) from None
+        mine["problems"] += problems
+
+    def close(self) -> None:
+        """Number the pages. After this, every [S#] means one page."""
+        self.everything, self.owned = number([m["sources"] for m in self.notes], self.context)
+
+    def shown(self, index: int) -> str:
+        return listing(self.everything, self.owned[index], full=True)
+
+    def visible(self, index: int) -> list[Source]:
+        return only(self.everything, self.owned[index])
+
+    def cited(self, reports: list[dict]) -> list[int]:
+        """What the judge may cite: the pages the answers used, and the human's own facts."""
+        used = {n for r in reports for n in extract_citations(r["findings"])}
+        return sorted({n for n in used if n <= len(self.everything)} | ({1} if self.context else set()))
+
+    def overlap(self) -> dict:
+        return overlap(self.owned, self.context)
 
 
 def number(per_voice: list[list[Source]], context: str) -> tuple[list[Source], list[list[int]]]:

@@ -384,7 +384,7 @@ def _shown(report: dict) -> dict:
     return shown
 
 
-def check_answer(report: dict, sources: list, seat: str) -> None:
+def check_answer(report: dict, sources: list, seat: str, numbers: list[int] | None = None) -> None:
     """The existing citation check on one answer. Shared by both paths.
 
     Code first takes the marks off quotes that do not check out, without changing a word, and
@@ -395,6 +395,8 @@ def check_answer(report: dict, sources: list, seat: str) -> None:
         report.update(original=report["findings"], findings=text, failed_quotes=failed)
     try:
         require_clean(text, sources, seat=seat)
+        if numbers is not None:
+            own.check_own(text, numbers, seat)
     except CitationError as exc:
         report["rejected"] = str(exc)  # kept, but never usable
         raise
@@ -672,7 +674,7 @@ def _seat_prompt(topic: str, seat: dict, sources=None, *, closing: bool = False,
     ]
 
 
-def _judge_prompt(topic: str, reports: list[dict], sources=None) -> str:
+def _judge_prompt(topic: str, reports: list[dict], sources=None, listed: str = "") -> str:
     """The judge prompt for runs with the brief off. With it on, see brief.judge_prompt."""
     chunks = "\n\n".join(
         f"--- {r['seat']} (via {r['model']}) ---\n{r['findings']}" for r in reports
@@ -680,7 +682,7 @@ def _judge_prompt(topic: str, reports: list[dict], sources=None) -> str:
     citation_rule = ""
     if sources:
         citation_rule = (
-            f"\n\n{format_sources(sources)}\n"
+            f"\n\n{listed or format_sources(sources)}\n"
             "Keep the [S#] markers that appear in the reports. Do not add citations "
             "that are not in this list; name a claim unverified instead. An example you "
             f"construct yourself must carry the {SELF_EXAMPLE_MARKER} prefix; every "
@@ -799,11 +801,10 @@ def make_panel_handler(ctx: Any):
         retrieval_flag = args.get("retrieval")
         context = " ".join(str(args.get("context") or "").split())
         web = own.HermesWeb(ctx) if callable(getattr(ctx, "dispatch_tool", None)) else None
-        # A voice never gets another voice's sources. The one shared list left is for host code that
-        # hands in its own retriever, and for a host with no web tools.
-        independent = web is not None and args.get("retriever") is None and retrieval_flag is not False and brief_on
-        if independent:
-            retriever = web
+        # No voice ever sees another voice's sources, and there is no setting that changes that.
+        reader = None
+        if web is not None and retriever is None and retrieval_flag is not False:
+            retriever = reader = web
         elif retriever is None and retrieval_flag:
             try:
                 retriever = make_retriever(
@@ -829,40 +830,6 @@ def make_panel_handler(ctx: Any):
                 )
         retrieval_on = retriever is not None
 
-        sources_by_seat: dict[str, list] = {}
-        all_sources: list = []
-        if retrieval_on and not independent:
-            for seat in seats:
-                # A query is a search string, not a sentence: the template that read
-                # "{topic} — {seat}: {brief}" ran past the length a keyless backend
-                # answers, so the seat got zero results and the run failed looking
-                # like the web had nothing to say.
-                query = compose_query(topic, seat["name"], seat.get("brief", ""))
-                try:
-                    clock.allow(1)
-                    found = retriever.search(query, top_k=top_k)
-                except (RetrievalError, RunTimeout) as exc:
-                    return _reply(
-                        {"success": False, "error": redact(exc), "code": exc.code}
-                    )
-                except Exception as exc:  # search adapter bug: still fail closed
-                    return _reply(
-                        {"success": False, "error": redact(exc), "code": "retrieval_failed"}
-                    )
-                if not found:
-                    return _reply(
-                        {
-                            "success": False,
-                            "error": f"retrieval returned no sources for seat {seat['name']!r}",
-                            "code": "retrieval_failed",
-                        }
-                    )
-                sources_by_seat[seat["name"]] = found
-                for source in found:
-                    if all(source.url != s.url for s in all_sources):
-                        all_sources.append(source)
-
-        clock.done("retrieval")
         # Brief off keeps the old shape: one report per lineup slot, straight to the judge.
         voices = [{"voice": None, "slot": s, "engine": pov.is_engine(s)} for s in lineup]
         if brief_on:
@@ -870,7 +837,9 @@ def make_panel_handler(ctx: Any):
             judge_max_tokens = judge_budget(
                 judge_max_tokens, args.get("judge_max_tokens") is not None, len(seats) * len(voices)
             )
-        grounded = all_sources if retrieval_on else None
+        # Several models in one seat would all get the same search from code, so each one picks its own.
+        # With Hermes' web tools a voice always picks its own.
+        planning = retrieval_on and (reader is not None or len(voices) > 1)
         reports: list[dict] = []
         usage: list[dict] = []
         synthesis_usage: list[dict] = []
@@ -965,29 +934,22 @@ def make_panel_handler(ctx: Any):
                 clock.doomed = True
                 raise
 
-        # What each voice looked up and found. Filled before any voice answers.
-        looked_up: list[dict] = [{"queries": [], "sources": [], "problems": []} for _ in asked]
-        owned: list[list[int]] = []
+        desk = own.Desk(topic, [(seat, str(v["slot"].get("model") or "")) for _, seat, v in asked], context,
+                        retriever, reader, own.RESULTS_PER_QUERY if reader else top_k)
 
         def look_up(index: int) -> None:
             """One voice picks its searches and reads the results. Nobody else sees them."""
             _, seat, voice = asked[index]
-            try:
-                result = seat_call(seat, voice["slot"], own.plan_prompt(topic, seat, context))
+
+            def plan(prompt: str) -> str:
+                result = seat_call(seat, voice["slot"], prompt)
                 spent[index] = {"seat": seat["name"], "model": f"{result.provider}/{result.model}",
                                 "tokens": getattr(result.usage, "total_tokens", 0) or 0}
-                mine = looked_up[index]
-                mine["queries"] = own.read_plan(result.text)
-                if not mine["queries"]:
-                    mine["queries"] = [compose_query(topic, seat["name"], seat.get("brief") or "")]
-                    mine["problems"].append("gave no searches, so code searched the topic for it")
-                allowed = clock.allow(own.SEARCH_SECONDS)
-                try:
-                    found, problems = bounded(lambda: own.find(mine["queries"], retriever, web), allowed)
-                except RetrievalError as exc:
-                    raise RetrievalError(f"{seat['name']}, {voice['slot'].get('model')}: {exc}") from None
-                mine["sources"] = found
-                mine["problems"] += problems
+                return result.text
+
+            try:
+                clock.allow(1)
+                desk.look_up(index, plan if planning else None)
             except Exception:
                 clock.doomed = True
                 raise
@@ -995,8 +957,8 @@ def make_panel_handler(ctx: Any):
         def ask_voice(index: int) -> None:
             number, seat, voice = asked[index]
             # One global, stable numbering so a seat's [S2] and the judge's [S2] match.
-            listed = pov._fenced(own.listing(all_sources, owned[index], full=True)) if independent else ""
-            prompt = _seat_prompt(topic, seat, all_sources, closing=brief_on, listed=listed)[0]["content"]
+            listed = pov._fenced(desk.shown(index)) if retrieval_on else ""
+            prompt = _seat_prompt(topic, seat, listed or None, closing=brief_on, listed=listed)[0]["content"]
             refused: list[dict] = []
             while True:
                 try:
@@ -1018,8 +980,8 @@ def make_panel_handler(ctx: Any):
                 "seat": seat["name"],
                 "model": label,
                 "findings": result.text,
-                "sources": own.brief_list(all_sources, owned[index]) if independent else [s.to_dict() for s in all_sources],
-                **({"searches": looked_up[index]["queries"]} if independent else {}),
+                "sources": own.brief_list(desk.everything, desk.owned[index]) if retrieval_on else [],
+                **({"searches": desk.notes[index]["queries"]} if retrieval_on else {}),
                 "pov": f"P{number}",
                 "voice": voice["voice"],
                 "engine": voice["engine"],
@@ -1027,28 +989,21 @@ def make_panel_handler(ctx: Any):
             }
             before = (spent[index] or {}).get("tokens") or 0
             spent[index] = {"seat": seat["name"], "model": label, "tokens": before + (result.usage.total_tokens or 0)}
-            if independent:
-                check_answer(report, own.only(all_sources, owned[index]), seat["name"])
-                try:
-                    own.check_own(report["findings"], owned[index], seat["name"])
-                except CitationError as exc:
-                    report["rejected"] = str(exc)
-                    raise
-            elif retrieval_on:
-                check_answer(report, all_sources, seat["name"])
+            if retrieval_on:
+                check_answer(report, desk.visible(index), seat["name"], desk.owned[index])
 
         documents: dict = {}
         saved: dict = {}
         save_note = ""
         try:
-            if independent:
+            if retrieval_on:
                 try:
                     run_jobs([lambda i=i: look_up(i) for i in range(len(asked))], workers)
                 finally:
-                    clock.done("research")
-                numbered, mine = own.number([m["sources"] for m in looked_up], context)
-                all_sources.extend(numbered)
-                owned.extend(mine)
+                    clock.done("retrieval")
+                desk.close()
+            else:
+                clock.done("retrieval")
             try:
                 run_jobs([lambda i=i: answer(i) for i in range(len(asked))], workers)
             finally:
@@ -1056,35 +1011,34 @@ def make_panel_handler(ctx: Any):
                 usage.extend(filter(None, spent))
                 clock.done("answers")
             hidden: dict[str, str] = {}
-            cited: list[int] = []
-            if independent:
-                cited = sorted({n for r in reports for n in extract_citations(r["findings"])} | ({1} if context else set()))
+            cited = desk.cited(reports) if retrieval_on else []
+            grounded = own.only(desk.everything, cited) if retrieval_on else None
+            listed = own.listing(desk.everything, cited, full=False) if retrieval_on else ""
             if brief_on:
                 judged = ask_judge(
-                    pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden,
-                                     own.listing(all_sources, cited, full=False) if independent else ""),
+                    pov.judge_prompt(topic, seats, reports, kind, importance, grounded, hidden, listed),
                     pov.judge_schema(kind),
                 )
             else:
-                judged = ask_judge(_judge_prompt(topic, reports, grounded), SEAT_SCHEMA)
+                judged = ask_judge(_judge_prompt(topic, reports, grounded, listed), SEAT_SCHEMA)
             clock.done("judge")
             panel = finish_panel(
                 _parsed(judged), getattr(judged, "text", ""), topic, seats, reports, kind,
-                own.only(all_sources, cited) if independent else grounded, hidden, brief_on,
+                grounded, hidden, brief_on,
             )
-            if independent:
+            if retrieval_on:
                 for text in own.texts(panel):
                     own.check_own(text, cited, "judge's brief")
             folder = getattr(getattr(ctx, "state", None), "data_dir", None)
             names = document_names(topic) if folder else {}
             documents = pov.finish(
-                topic, panel, seats, reports, kind, importance, grounded, brief_on=brief_on,
+                topic, panel, seats, reports, kind, importance, desk.everything, brief_on=brief_on,
                 appendix_name=names.get("appendix", ""), timing=clock.report(),
-                calls=len(reports) * (2 if independent else 1) + len(attempts) + 1,
-                notes=[own.overlap_note(own.overlap(owned, context)) if independent else "", *dict.fromkeys(rerouted), *(pov.refused_note(r) for r in reports), pov.quotes_note(reports)],
+                calls=len(reports) * (2 if planning else 1) + len(attempts) + 1,
+                notes=[own.overlap_note(desk.overlap()) if retrieval_on else "", *dict.fromkeys(rerouted), *(pov.refused_note(r) for r in reports), pov.quotes_note(reports)],
             )
-            if independent:
-                documents["appendix"] += own.log(reports, looked_up)
+            if retrieval_on:
+                documents["appendix"] += own.log(reports, desk.notes)
             if folder:
                 try:
                     saved = save_documents(Path(folder) / "runs", {**documents, "names": names})
@@ -1137,11 +1091,9 @@ def make_panel_handler(ctx: Any):
                 "budgets": {"generation": max_tokens, "judge": judge_max_tokens},
                 "retrieval": {
                     "mode": "on" if retrieval_on else "off",
-                    "top_k": top_k if retrieval_on and not independent else None,
-                    "research": "each voice did its own" if independent else "one list for every voice" if retrieval_on else None,
-                    **({"overlap": own.overlap(owned, context)} if independent else {}),
-                    "sources": own.brief_list(all_sources, range(1, len(all_sources) + 1)) if independent
-                    else [s.to_dict() for s in all_sources],
+                    "top_k": top_k if retrieval_on else None,
+                    **({"overlap": desk.overlap()} if retrieval_on else {}),
+                    "sources": own.brief_list(desk.everything, range(1, len(desk.everything) + 1)),
                 },
             },
             ensure_ascii=False,

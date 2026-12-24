@@ -6,9 +6,9 @@ All notable changes to this project. Newest first.
 
 **Every voice does its own research again.** The method always said each seat runs its own searches. Since
 November 2026 the tool had pooled every search into one list and shown it to every model, so four models
-answered from the same pages. On Hermes, each voice now picks its own searches, reads its own pages and cites
+answered from the same pages. On both paths, each voice now picks its own searches, reads its own pages and cites
 only those. The appendix shows what each one looked up and how much their reading overlapped. This adds one
-model call per answer. `context` carries facts from the human. `run_panel.py` still shares one list.
+model call per answer. `context` carries facts from the human. There is no option for a shared list.
 
 **The decision brief.** Minor version, because the judge prompt and the default report changed. Panel
 files, tool arguments and result fields from 0.6 still work.
