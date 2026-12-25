@@ -59,7 +59,7 @@ breaks."
 - Seat subagents: a markdown file in `.opencode/agents/` with `mode: subagent` and an optional
   `model: provider/model-id`. A subagent uses the calling agent's model if you leave `model` out.
 - Parallel subagents are not clearly documented, so for mode 2 expect the seats may run one at a
-  time. Mode 3 through `run_panel.py` does not depend on subagents, because it is a plain script (it makes its calls one after another).
+  time. Mode 3 through `run_panel.py` does not depend on subagents, because it is a plain script.
 
 ## OpenWork
 
@@ -82,9 +82,10 @@ breaks."
 ## Mode 3 from any tool: `run_panel.py`
 
 Ask the agent to write the panel file from the approved cast, run `--dry-run` first, then run
-it. Nested fanout works here too: give a lineup slot `reference_models` plus an `aggregator`
-under a `moa` key and the script fans out again inside that slot (a local stand-in, not
-Hermes presets). Cap: 12 seats x 4 slots per run; state the dry-run call count before the
+it with `--out` and show you the printed brief word for word, dissent included. The appendix file holds every full
+answer. Nested fanout
+works here too: give a lineup slot `reference_models` plus an `aggregator` under a `moa` key,
+and each reference model becomes its own voice (a local stand-in, not Hermes presets). Cap: 12 seats x 4 slots and 48 answers per run, `moa` models included; state the dry-run call count before the
 live run. See `docs/use-without-hermes.md` for the file format, flags, and cost math.
 
 ## Sources

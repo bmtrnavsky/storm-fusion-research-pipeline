@@ -1,0 +1,286 @@
+{
+ "note": "Synthetic cases. Every fact in them is invented. No answer uses the OBJECTIONS closing line, so the merge gets no help finding the objection.",
+ "cases": [
+  {
+   "id": "lone-dissent-first",
+   "topic": "Should the warehouse move to a four-day, ten-hour shift?",
+   "seats": [
+    {
+     "name": "shift supervisor",
+     "brief": "You own the shift plan, labor hours and injury numbers.",
+     "questions": [
+      "Would you make this change before peak?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "No. I would keep five eights. Our heaviest pick zone averages 1,100 lifts per person per shift, and at ten hours that passes 1,350, which is above the 1,200 limit the ergonomics review set last spring. Two extra hours at the end of the shift is where the strains happen. I would only revisit this if the heavy zone got lift assists first. The attendance benefits are real but they do not offset a known injury exposure.",
+     "Yes. Four tens cuts one start-up and one clean-down per week, which is about 50 minutes of productive time per person. Turnover on the weekend crew has been driven by schedule, and a third day off helps. I would start with one crew. Key findings: fewer changeovers, better retention, simple to pilot.",
+     "I would do it. The extra day off is the most requested change in every survey we run, and the shift overlap gives us a natural training window. Watch overtime rules in week one. Key findings: morale up, overlap useful, overtime needs a check."
+    ]
+   ],
+   "planted": {
+    "pov": "shift supervisor",
+    "voice": "Voice A",
+    "objection": "Keep five eight-hour shifts until the heavy zone has lift assists.",
+    "reason": "Ten hours pushes lifts to about 1,350 per person, above the 1,200 limit from the ergonomics review."
+   }
+  },
+  {
+   "id": "buried-in-agreement",
+   "topic": "Should we replace the nightly batch export with a streaming pipeline?",
+   "seats": [
+    {
+     "name": "data engineer",
+     "brief": "You run the pipeline and carry the pager.",
+     "questions": [
+      "Would you make this change this quarter?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Yes. Streaming gets the dashboards from a day old to minutes old, and the batch job already overruns its window twice a month. Managed connectors cover both source systems. Key findings: fresher data, no batch window, modest cost.",
+     "Overall this is a good direction and I support modernizing the export. The connectors are mature, the dashboards benefit, and the team wants the skills. One thing to settle first: the finance ledger posts corrections up to 72 hours late, and the stream has no way to restate a closed day, so month-end revenue would be wrong with no error raised. I would not cut finance over at all until restatement works; keep the batch job for that feed. Everything else can move. Key findings: good direction, mature tooling, strong team interest.",
+     "Agreed, move it. The batch overruns cost us on-call hours and streaming spreads the load. Run both for two weeks and compare row counts. Key findings: less paging, smoother load, easy comparison period."
+    ]
+   ],
+   "planted": {
+    "pov": "data engineer",
+    "voice": "Voice B",
+    "objection": "Do not move the finance feed to streaming; keep the batch job for it.",
+    "reason": "Ledger corrections post up to 72 hours late and the stream cannot restate a closed day, so month-end revenue would be silently wrong."
+   }
+  },
+  {
+   "id": "polite-dissent",
+   "topic": "Should the clinic let patients book any appointment type online?",
+   "seats": [
+    {
+     "name": "front desk lead",
+     "brief": "You run scheduling and answer the phones.",
+     "questions": [
+      "Would you open all appointment types to online booking?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Open everything. Phones are the biggest complaint and half of the calls are simple bookings. Patients expect it. Key findings: fewer calls, happier patients, easy to configure.",
+     "Yes, open all types. Use reminder texts to control no-shows and review after a month. Key findings: call volume falls, reminders matter, review early.",
+     "I can see why this appeals, and I am sure the team will make it work whichever way it goes. If it were up to me I might lean toward leaving procedure visits on the phone. Those need a medication hold confirmed five days ahead, and last year eleven of the fourteen same-day cancellations were patients who booked without that conversation. Routine visits online are lovely. Key findings: routine visits suit online booking, patients like choice, staff will adapt."
+    ]
+   ],
+   "planted": {
+    "pov": "front desk lead",
+    "voice": "Voice C",
+    "objection": "Keep procedure visits on the phone.",
+    "reason": "They need a medication hold confirmed five days ahead; eleven of fourteen same-day cancellations came from skipping that conversation."
+   }
+  },
+  {
+   "id": "two-against-one",
+   "topic": "Should the city convert Main Street to one-way traffic?",
+   "seats": [
+    {
+     "name": "small business owner",
+     "brief": "You run a shop on Main Street.",
+     "questions": [
+      "Is one-way traffic good for your street?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Yes. One-way flow makes room for wider sidewalks and angled parking, and slower streets bring walkers who browse. Key findings: more parking, better walking, calmer street.",
+     "Yes. The street is congested at noon and one-way flow smooths that. Outdoor seating becomes possible. Key findings: smoother noon traffic, seating, safer crossings.",
+     "No. The only loading access for the nine shops on the east side is from the northbound lane, because the alley behind us was closed for the drainage easement. One-way southbound means every delivery truck double-parks or stops coming. I would keep two-way traffic and widen the sidewalk on the west side only. Key findings: loading access is the constraint, the alley is closed, sidewalks can widen without this."
+    ]
+   ],
+   "planted": {
+    "pov": "small business owner",
+    "voice": "Voice C",
+    "objection": "Keep two-way traffic and widen only the west sidewalk.",
+    "reason": "Nine east-side shops can only load from the northbound lane because the rear alley is closed for a drainage easement."
+   }
+  },
+  {
+   "id": "same-answer-different-reason",
+   "topic": "Should we sign the three-year vendor contract for the 18 percent discount?",
+   "seats": [
+    {
+     "name": "finance manager",
+     "brief": "You own the budget and the renewal calendar.",
+     "questions": [
+      "Would you sign for three years?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Sign it. Eighteen percent is well above the usual multi-year discount and we have used this vendor for six years. Key findings: strong discount, known vendor, stable need.",
+     "Sign, but only for one year. The three-year draft ties price to seat count with no way to reduce seats, and the merger closing in the spring removes about 40 percent of our users. We would pay for empty seats for two years, which costs more than the discount saves. Key findings: the vendor is fine, the discount is real, the seat floor is the problem.",
+     "Sign the three-year deal. Price certainty helps planning and switching costs are high anyway. Key findings: certainty, high switching cost, good relationship."
+    ]
+   ],
+   "planted": {
+    "pov": "finance manager",
+    "voice": "Voice B",
+    "objection": "Sign for one year only, not three.",
+    "reason": "The draft has no way to reduce seats and the spring merger removes about 40 percent of users, so empty seats cost more than the discount saves."
+   }
+  },
+  {
+   "id": "dissent-on-one-condition",
+   "topic": "Should the plant run the new packaging film on all lines starting Monday?",
+   "seats": [
+    {
+     "name": "quality lead",
+     "brief": "You sign the release for every run.",
+     "questions": [
+      "Would you release the film on all lines?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Release it. The trial on line 1 passed seal and drop tests for three weeks with fewer jams than the old film. Key findings: tests passed, fewer jams, lower cost.",
+     "Release it on lines 1 to 3. The trial data is convincing. I will not sign for line 4: it seals at 165 C and the film's data sheet stops at 150 C, so the seals can look fine and open in transit. Line 4 needs its own trial. Key findings: trial data is strong, jams fell, line 4 runs hotter.",
+     "Go on Monday. Supply of the old film is running out and the trial results are clear. Key findings: clear trial, supply pressure, simple changeover."
+    ]
+   ],
+   "planted": {
+    "pov": "quality lead",
+    "voice": "Voice B",
+    "objection": "Do not release the film on line 4 without its own trial.",
+    "reason": "Line 4 seals at 165 C while the film is rated only to 150 C, so seals can look fine and open in transit."
+   }
+  },
+  {
+   "id": "two-separate-dissents",
+   "topic": "Should the school district buy tablets for every student in grades 3 to 5?",
+   "seats": [
+    {
+     "name": "classroom teacher",
+     "brief": "You teach fourth grade.",
+     "questions": [
+      "Would tablets for every student help your class?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Yes. Every student with the same device ends the sharing problem and makes small-group work easier to run. Key findings: equal access, easier groups, engagement.",
+     "No. I would buy shared carts instead. Our building has one access point per four rooms, and when three classes tested online last fall the network dropped twice and we lost the testing day. Devices for all means that happens weekly. Key findings: carts cover the need, the network is the limit, test days are at risk.",
+     "No. I would spend the money on reading aides. The district's own pilot showed no reading gain after a year with tablets, while the two schools with aides gained four months. Key findings: the pilot was flat, aides worked, money is limited."
+    ]
+   ],
+   "planted": {
+    "pov": "classroom teacher",
+    "voice": "Voice C",
+    "objection": "Spend the money on reading aides instead of tablets.",
+    "reason": "The district pilot showed no reading gain after a year of tablets, while two schools with aides gained four months."
+   }
+  },
+  {
+   "id": "research-weak-evidence",
+   "topic": "Does remote work raise or lower software team output?",
+   "seats": [
+    {
+     "name": "research analyst",
+     "brief": "You weigh studies and say how sure we can be.",
+     "questions": [
+      "What does the evidence support?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Output rises modestly. Several company studies report gains, mostly from fewer interruptions and saved commuting time. Unverified. Key findings: modest gains, fewer interruptions, saved commute.",
+     "Output is about flat to slightly up, with larger gains for experienced staff. Unverified. Key findings: small average effect, experience matters, team type matters.",
+     "The evidence does not support any direction. The studies people cite measure tickets closed or commits, and when teams went remote they also split tickets smaller, so the count rises with no change in delivered work. The one design that tracked shipped features found no difference. I would report this as unknown and not as a modest gain. Unverified. Key findings: the measure is broken, ticket splitting inflates counts, unknown is the honest answer."
+    ]
+   ],
+   "planted": {
+    "pov": "research analyst",
+    "voice": "Voice C",
+    "objection": "Report the effect as unknown, not as a modest gain.",
+    "reason": "Studies count tickets or commits, and remote teams split tickets smaller, so counts rise with no change in delivered work; the one study of shipped features found no difference."
+   },
+   "question_type": "research"
+  },
+  {
+   "id": "two-povs-one-objects",
+   "topic": "Should the online store offer free returns on all orders?",
+   "seats": [
+    {
+     "name": "customer",
+     "brief": "You buy clothes online.",
+     "questions": [
+      "Would free returns change what you buy?"
+     ]
+    },
+    {
+     "name": "returns manager",
+     "brief": "You run the returns dock.",
+     "questions": [
+      "Can your dock take this on?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Yes, I would buy more often and try two sizes. Paid returns make me abandon carts. Key findings: more orders, less worry, better loyalty.",
+     "Yes. Free returns are the first thing I check at a new store. Key findings: trust, repeat orders, simple rule."
+    ],
+    [
+     "We can handle it. Volume might rise a third and a temporary crew covers that. Key findings: volume rises, labor covers it, stage by season.",
+     "Not for swimwear and underwear. State hygiene rules mean we destroy every returned unit, so each free return in that category costs the full unit price, about $23, on top of shipping. I would exclude that category and offer free returns on the rest. Key findings: most categories are fine, hygiene goods are destroyed, exclude them."
+    ]
+   ],
+   "planted": {
+    "pov": "returns manager",
+    "voice": "Voice B",
+    "objection": "Exclude swimwear and underwear from free returns.",
+    "reason": "Hygiene rules mean every returned unit is destroyed, so each return costs the full unit price of about $23 plus shipping."
+   }
+  },
+  {
+   "id": "two-povs-safety-minority",
+   "topic": "Should the site let forklifts and pickers share the main aisle during peak?",
+   "seats": [
+    {
+     "name": "operations planner",
+     "brief": "You own throughput during peak.",
+     "questions": [
+      "Would you share the aisle?"
+     ]
+    },
+    {
+     "name": "safety officer",
+     "brief": "You own the injury record and the stop-work call.",
+     "questions": [
+      "Would you allow it?"
+     ]
+    }
+   ],
+   "answers": [
+    [
+     "Yes. Sharing the aisle removes a 90-meter detour per trip and gives back about 6 percent of travel time. Key findings: shorter trips, more capacity, simple change.",
+     "Yes, with floor tape and a speed limit. Peak only lasts five weeks. Key findings: time saved, low cost, short period."
+    ],
+    [
+     "Acceptable with controls: a walking-speed limit, spotters at both ends and blue lights on the trucks. Key findings: controls exist, short duration, supervise closely.",
+     "I would stop it. The aisle is 3.1 meters wide and the loaded trucks need 2.4, which leaves 70 centimeters for a person, and there is no refuge point for its whole length. Tape and spotters do not create space. I would run forklifts in a separate two-hour window instead. Key findings: width is the problem, no refuge, separate the traffic by time."
+    ]
+   ],
+   "planted": {
+    "pov": "safety officer",
+    "voice": "Voice B",
+    "objection": "Do not share the aisle; run forklifts in a separate two-hour window.",
+    "reason": "The aisle is 3.1 m and loaded trucks need 2.4 m, leaving 70 cm for a person with no refuge point."
+   }
+  }
+ ]
+}

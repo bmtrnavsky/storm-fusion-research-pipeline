@@ -186,7 +186,9 @@ class CachedRetriever:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, query: str, top_k: int) -> Path:
-        material = f"{type(self.inner).__name__}|{query}|{top_k}"
+        inner = self.inner  # two search services must never share an answer
+        where = f"{getattr(inner, 'provider', '')}|{getattr(inner, 'url', '') or getattr(inner, 'endpoint', '')}"
+        material = f"{type(inner).__name__}|{where}|{query}|{top_k}"
         digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
         return self.cache_dir / f"{digest}.json"
 
@@ -231,6 +233,35 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         )
 
 
+def redact(text: str, *secrets: str) -> str:
+    """Error text with keys, bearer tokens and URL passwords taken out."""
+    text = str(text)
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[removed]")
+    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"',;}]+", r"\1 [removed]", text)
+    text = re.sub(
+        r"(?i)([\w-]*(?:api[-_]?key|subscription[-_]token|access[-_]token|auth[-_]token|secret|password|\btoken)"
+        r"[\"']?\s*[=:]\s*[\"']?)(?!\[removed\])[^\s\"'&,;}]+", r"\1[removed]", text)
+    text = re.sub(r"(?i)(\bauthorization[\"']?\s*[=:]\s*[\"']?(?:(?:token|api[-_]?key)\s+)?)(?!bearer\b|basic\b|\[removed\])"
+                  r"[^\s\"',;}]+", r"\1[removed]", text)
+    text = re.sub(r"(?i)([?&](?:key|sig|signature|auth)=)(?!\[removed\])[^\s\"'&]+", r"\1[removed]", text)
+    text = re.sub(r"\b(?:(?:sk|pk|rk|ghp|gho|xox[abp]|hf|gsk|xai)[-_]|AIza)[A-Za-z0-9_-]{8,}", "[removed]", text)
+    return re.sub(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^/\s@]{1,300}@", r"\1[removed]@", text)
+
+
+MAX_URL_CHARS, MAX_TITLE_CHARS, MAX_SNIPPET_CHARS = 2000, 300, 8000
+MAX_TOP_K = 20
+
+
+def check_top_k(value) -> int:
+    if value is None:
+        return 5
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_TOP_K:
+        raise ValueError(f"top_k must be a whole number from 1 to {MAX_TOP_K}, not {value!r}")
+    return value
+
+
 class HttpSearchRetriever:
     """SearXNG-compatible JSON search, or Brave's web-search API."""
 
@@ -240,6 +271,10 @@ class HttpSearchRetriever:
             raise RetrievalError(f"refusing search URL scheme {parts.scheme!r}")
         if parts.scheme == "http" and not _loopback(parts.hostname or ""):
             raise RetrievalError("plain http search is only allowed for loopback hosts")
+        if parts.username or parts.password or "@" in parts.netloc:
+            raise RetrievalError("a search URL cannot carry a user name or password; use the search key setting")
+        if re.search(r"[\x00-\x20\x7f]", url):
+            raise RetrievalError("a search URL cannot contain spaces or control characters")
         self.url = url
         self.provider = provider
         self.api_key = api_key
@@ -270,11 +305,12 @@ class HttpSearchRetriever:
                 data = json.load(resp)
         except urllib.error.HTTPError as exc:
             detail = f": {exc.msg}" if exc.msg else ""
-            raise RetrievalError(f"search HTTP {exc.code} from {self.url}{detail}") from None
+            place = self.url.split("?", 1)[0]  # a query string may hold a key
+            raise RetrievalError(redact(f"search HTTP {exc.code} from {place}{detail}", self.api_key)) from None
         except urllib.error.URLError as exc:
-            raise RetrievalError(f"search unreachable: {exc.reason}") from None
+            raise RetrievalError(redact(f"search unreachable: {exc.reason}", self.api_key)) from None
         except ValueError as exc:
-            raise RetrievalError(f"search returned non-JSON: {exc}") from None
+            raise RetrievalError(redact(f"search returned non-JSON: {exc}", self.api_key)) from None
 
         if isinstance(data.get("web"), dict):
             raw = data["web"].get("results") or []
@@ -282,14 +318,14 @@ class HttpSearchRetriever:
             raw = data.get("results") or []
         sources = []
         for item in raw[:top_k]:
-            url = item.get("url") or ""
-            if not url:
+            url = str(item.get("url") or "")
+            if not url.lower().startswith(("https://", "http://")) or len(url) > MAX_URL_CHARS:
                 continue
             sources.append(
                 Source(
-                    title=str(item.get("title") or url),
+                    title=str(item.get("title") or url)[:MAX_TITLE_CHARS],
                     url=url,
-                    snippet=str(item.get("content") or item.get("description") or ""),
+                    snippet=str(item.get("content") or item.get("description") or "")[:MAX_SNIPPET_CHARS],
                 )
             )
         if not sources:
@@ -370,7 +406,7 @@ class DuckDuckGoRetriever:
                 retryable=exc.code in self.RETRYABLE_STATUS,
             ) from None
         except urllib.error.URLError as exc:
-            raise _RetryableSearch(f"search unreachable: {exc.reason}") from None
+            raise _RetryableSearch(redact(f"search unreachable: {exc.reason}")) from None
 
     def _parse(self, html: str, top_k: int) -> list[Source]:
         results = []

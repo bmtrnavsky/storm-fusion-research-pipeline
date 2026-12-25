@@ -17,3 +17,7 @@ venv/
 .p*-green.log
 .p*-per-hole.log
 .p*-proof.py
+
+# Planted-dissent and real comparison runs stay local
+.planted/
+real-runs/

@@ -35,13 +35,15 @@ gate 1               gate 2                   gate 3          gate 4
    seats nobody proposed.
 2. **Interview.** Each seat answers its questions from its own viewpoint only, grounded in
    sources. Seats report to the judge. They do not debate each other.
-3. **Validate (gate 2).** Fused seat reports go to the human before any curation: does this
+   When several models answer for one seat, each answer is kept whole and counted separately.
+3. **Validate (gate 2).** The answers go to the human before any curation: does this
    track, what is missing, what is wrong. Only validated findings move on. Claims that are
    neither sourced nor human-confirmed stay marked `unverified`.
 4. **Outline.** Group findings by theme, remove duplicates, flag contradictions explicitly,
    and map every section to its sources. The outline stays alive and changes as gaps close.
 5. **Write, with the verdict (gate 3).** Write section by section from the outline. The
-   judge recommends, with contradictions weighted by which seats and what evidence. The
+   judge recommends, accounts for every answer, quotes dissent in the model's own words, and weights contradictions by which seats
+   and what evidence. The
    human makes the call.
 6. **Audit (gate 4).** An independent moderator pass checks for source-bias transfer,
    red-herring connections between unrelated facts, missing seats, and unresolved
@@ -79,7 +81,8 @@ fails closed rather than guessing. Use these principles instead of a fixed list.
 - Use the strongest reasoner you can afford. The judge reads every seat report and has to
   weigh contradictions without averaging them away.
 - Prefer a model that reliably follows a JSON schema, since the tool asks for structured
-  output (consensus, weighted contradictions, unresolved items).
+  output (answer, an account of every answer, pros and cons, one section per point of view).
+- It reads every answer in one call: up to 48 on the largest panel. Pick one with room for that.
 - Keep the judge different from the models that wrote the seat reports when you can. A
   model grading its own family's output tends to agree with it.
 - **MoA judge is opt-in, not the default.** Default is the single strongest reasoner. For
@@ -90,7 +93,7 @@ fails closed rather than guessing. Use these principles instead of a fixed list.
 
 **Before every run, check:**
 1. Each model is reachable right now (keys, quotas, rate limits).
-2. You know what a full run costs: seats x models x tokens per seat, plus one judge call.
+2. You know what a full run costs: seats x models x 2 calls with research on, plus one judge call.
    Cap: 12 seats x 4 slots. Run `--dry-run`, count the calls, and state them to the human.
 3. The model supports what its seat needs (long context, tools, structured output).
 4. The provider and model override flags are enabled if you are using the Hermes plugin.
@@ -103,10 +106,11 @@ silently swap in another model, since that changes who is actually on the panel.
 A lineup slot does not have to be one model. It can be a Fusion or MoA call: the engine
 fans the seat's question out to its own models, merges them, and returns one answer. The
 panel then fans out again across seats. That gives three layers of synthesis: the engine's
-merge inside each slot, the judge across seats, and the human at the gates.
+merge inside each slot, the judge across every answer, and the human at the gates. The engine counts as one voice, and its inner dissent is not visible. To see that
+dissent, list the models as separate slots instead.
 
 Use it when a seat is high stakes. Watch the cost: calls multiply to seats x slots x inner
-models, plus a merge per slot. Keep the lineup small when slots are engines. Keep the
+models, plus a merge per engine slot. Keep the lineup small when slots are engines. Keep the
 judge a different model from the engines' mergers, for the same reason as above. Same cap
 (12 seats x 4 slots) and dry-run gate apply. On Hermes, engine slots are MoA presets under the top-level `moa` key, used as `provider: moa` with the preset name as `model`; that
 slot type is unverified, so fall back to separate slots if refused.
@@ -146,6 +150,7 @@ not silently substitute, and never describe a run as a full panel if you only ra
   Fabrication ends the run.
 - A thin section says `needs more research`. Never pad.
 - Contradictions ship with their weights. Never average them away or smooth them.
+- Dissent reaches the human unedited. One model agreeing with itself is not consensus.
 - The judge recommends. The human decides. Ties and value calls go to the human with the
   trade stated plainly.
 - No new facts appear in the writing step that were not established in the interviews.

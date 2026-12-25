@@ -6,7 +6,8 @@ path that matches how you work.
 
 `run_panel.py` carries the same grounding as the Hermes tool. With `--retrieval on` each
 seat searches the configured backend, must cite `[S#]`, and `citations.py` rejects the
-report if a marker, URL or quote does not resolve to a retrieved source. In the copy-paste
+report if a marker or URL does not resolve to a retrieved source. A quote that is not in its
+source loses its quotation marks and is tagged `(unverified)`. In the copy-paste
 path you are the verifier: the prompt asks for sources, and you open them.
 
 | Path | You need | Best for |
@@ -73,6 +74,18 @@ the human with the trade stated plainly.
 
 You make the call.
 
+If you ran more than one model, label every answer (P1-A is the first model's answer from the first
+seat), leave the model names out, and add this to the judge prompt:
+
+```
+Compare each answer with your recommendation. List every answer once: agrees, agrees with
+conditions, or disagrees, with one full sentence copied exactly from it. Do not paraphrase a
+position, rebut it, or say who was right.
+```
+
+Check that every answer is there and that each quote is really in it. In this path you are the one
+who stops the run.
+
 **Step 5. Audit (gate 4).** Before you write anything up, paste the draft into a fresh chat:
 
 ```
@@ -106,8 +119,8 @@ Python standard library.
 }
 ```
 
-Every seat runs across every model in `lineup`, then the judge synthesizes. Use the model
-IDs your provider documents.
+Every seat runs across every model in `lineup`, then one judge call reads every answer. Use the
+model IDs your provider documents.
 
 **2. Point it at an endpoint and run it.**
 
@@ -120,13 +133,43 @@ Any provider that speaks the OpenAI chat-completions format works, including hos
 routers and local servers. Local servers usually need no key, and the script then sends no
 auth header.
 
+With `--out result.json` the script saves the JSON, writes `result-brief.md` and
+`result-appendix.md` beside it, and prints the brief. Without it, the JSON goes to the screen with
+the brief in `report` and the appendix in `appendix`.
+
+**The decision brief.** On by default. Settings go in the panel file, and most have flags:
+
+```json
+{"importance": "standard", "question_type": "decision", "max_minutes": 20, "brief": true}
+```
+
+- `--importance quick|standard|deep` sets the length. Over the target is a warning, not a stop.
+- `--max-minutes N` limits the whole run (default 20). Answers already paid for are kept.
+- `--accept-model ASKED=ANSWERED` accepts your endpoint's other name for a model. Without it, an answer
+  that names a different model stops the run. A judge under another name is a warning, and an endpoint that
+  names no model is noted in the appendix.
+- `--no-brief` returns the judge's free-form synthesis, with no dissent check.
+- `"question_type": "research"` reports findings and weak spots in place of pros and cons.
+- `"engine": true` on a slot marks an endpoint that merges several models internally. It
+  counts as one voice. OpenRouter Fusion is detected without it.
+- `--max-parallel N` sets how many calls run at once (default 6, or a quarter of the
+  answers when that is more, up to 16). Lower it if your provider
+  returns rate-limit errors.
+- With retrieval on, a quote that is not in its source loses its quote marks and is tagged
+  `(unverified)`. An invented source still stops the run.
+- `--answers result.json` reuses the raw answers from an earlier `run_panel.py` result, so only the judge
+  call is made. The topic, seats and lineup have to match.
+
 **Nested fanout (a mini mixture of agents).** A lineup slot can ask several reference
-models, then have an aggregator model merge them into one seat view:
+models. Each one is its own voice:
 
 ```json
 {"moa": {"reference_models": [{"model": "<a>"}, {"model": "<b>"}],
          "aggregator": {"model": "<merge-model>"}}}
 ```
+
+The aggregator is only used with the brief off. Then it merges its slot in prose as before, and the inner answers are
+saved under `inner_answers`.
 
 This is the script's own stand-in for Hermes MoA. It does not call Hermes presets (those are
 presets under the top-level `moa` key, used as `provider: moa` with the preset name as `model`, plugin path only). One level
@@ -164,14 +207,16 @@ only, and the aggregator should be a different model from the judge when you can
 **What it does not do.** It runs the interview and the judge only. You still hold the gates:
 approve the cast before you run it, read the raw seat reports (the result's
 `seat_reports`) before you trust the verdict, and run the audit
-step from Path A on whatever you write up. If a model call fails, the script stops with a
-clear error and writes nothing partial. It never swaps in another model for you.
+step from Path A on whatever you write up. If a model call fails or an answer is not accounted for, the script stops
+with a clear error, writes no `--out` file, and prints the raw answers it already has as JSON. It never swaps in another model for you.
 
 ## Path C: your own agent
 
 If you already run an agent framework, you do not need either path above. Reuse the pieces:
 
-- `panel.py` has the seat prompt, the judge prompt, and the JSON schema the judge fills in.
+- `brief.py` has the judge prompt, its JSON schema, the checks that stop a run, the brief and the
+  appendix. It makes no model calls.
+- `panel.py` has the seat prompt, and the older judge prompt used when the brief is off.
   Only `make_panel_handler` touches Hermes (`ctx.llm`). The prompts and schema are plain
   Python.
 - `skills/storm-fusion-research/SKILL.md` is the procedure. Most agent frameworks can load
@@ -181,10 +226,12 @@ If you already run an agent framework, you do not need either path above. Reuse 
 
 ## Costs, in plain terms
 
-A mode 3 run makes `seats x models` seat calls plus one judge call. Two seats and three
-models is seven calls. Twelve seats and four models is forty-nine, which is the cap: max
+With retrieval on, a mode 3 run makes two calls per answer (`seats x models` answers) and one judge call.
+Two seats and three models is thirteen calls. Twelve seats and four models is ninety-seven. With retrieval off
+it is seven and forty-nine. Twelve by four is the cap for plain slots: max
 12 seats x 4 slots per run. Run `--dry-run`, count the calls it prints, and state the count
 before any live run.
 
 If a slot points at a Fusion or MoA style endpoint, that slot fans out again behind the
-scenes. Multiply by the inner model count, and add a merge call per slot.
+scenes. Multiply by the inner model count, and add the engine's own merge call per slot.
+`--dry-run` counts that slot as one call, because it cannot see inside the engine.

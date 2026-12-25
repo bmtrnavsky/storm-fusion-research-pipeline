@@ -25,6 +25,7 @@ The check is a lower bound on grounding, never an upper bound.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 BRACKET_RE = re.compile(r"\[([^\]]{1,120})\]")
 # A parenthesised marker, `(S9)`. The lookbehind keeps `](S2)` out of the scan, so a
@@ -128,13 +129,18 @@ def normalize_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), netloc, path, parts.query, ""))
 
 
+def _one_line(text) -> str:
+    return " ".join(re.sub("[\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", "", str(text)).split())
+
+
 def format_sources(sources) -> str:
     """Numbered source block, stable order, one line per source plus snippet."""
     lines = ["Available sources (cite as [S1], [S2], ...):"]
     for i, source in enumerate(sources, start=1):
-        lines.append(f"- [S{i}] {source.title} — {source.url}")
+        # One line each, so a page cannot forge a heading or another source in the prompt.
+        lines.append(f"- [S{i}] {_one_line(source.title)} — {_one_line(source.url)}")
         if getattr(source, "snippet", ""):
-            lines.append(f"    {source.snippet}")
+            lines.append(f"    {_one_line(source.snippet)}")
     return "\n".join(lines)
 
 
@@ -247,18 +253,31 @@ def _strip_decoration(content: str) -> str:
     return _MARKER_LABEL_RE.sub("", content)
 
 
+def _without_sites(content: str) -> str:
+    """Marker text without site names such as ``s2bianalytics.com``, which only start like a marker.
+
+    ``S9.com`` stays: its first part is a whole marker. A site name is still checked as an address.
+    """
+    return HOST_RE.sub(
+        lambda m: m.group(0) if re.fullmatch(r"[Ss]?\d+", m.group(1).split(".")[0]) else " ", content)
+
+
 def _scan_markers(text: str) -> tuple[set[int], list[str]]:
     """Every citation attempt in ``text``: parsed references and reported defects."""
     refs: set[int] = set()
     issues: list[str] = []
     for match in BRACKET_RE.finditer(text or ""):
-        if not _marker_like(match.group(1)):
+        inside = _without_sites(match.group(1))
+        if not _marker_like(inside):
             continue
-        found, bad = _parse_marker_content(match.group(1))
+        # "produce[s]" is an editor's bracket inside a word. It names no source.
+        if match.group(1) == "s" and text[: match.start()][-1:].isalpha():
+            continue
+        found, bad = _parse_marker_content(inside)
         refs |= found
         issues.extend(bad)
     for match in PAREN_GROUP_RE.finditer(text or ""):
-        body = match.group(1)[1:-1]
+        body = _without_sites(match.group(1)[1:-1])
         if not _marker_like(body):
             continue
         # Parentheses also hold ordinary prose ("(the S3 region)", "(new S7 line)"), so
@@ -430,7 +449,13 @@ def _source_text(source) -> str:
         value = getattr(source, name, "")
         if isinstance(value, str) and value.strip():
             parts.append(value)
-    return _normalize_quote(" ".join(parts))
+    return _normalized_source(" ".join(parts))
+
+
+@lru_cache(maxsize=256)
+def _normalized_source(text: str) -> str:
+    """Normalized once per source, not once per quote: a long page is slow to normalize."""
+    return _normalize_quote(text)
 
 
 def _phrase_in(fragment: str, haystack: str) -> bool:
@@ -441,6 +466,8 @@ def _phrase_in(fragment: str, haystack: str) -> bool:
     counted as grounded. Boundary guards go on the edges that are word characters; a
     fragment ending in a period needs none, because punctuation is not a word.
     """
+    if fragment not in haystack:  # the same answer as the search below, and much faster on a long page
+        return False
     pattern = re.escape(fragment)
     if fragment[:1].isalnum() or fragment[:1] == "_":
         pattern = rf"(?<!\w){pattern}"
@@ -480,14 +507,17 @@ def _quote_grounded(quote: str, sources) -> bool:
 _SENTENCE_TAIL = frozenset(" \t\r\n.,;:!?)]}\"'‘’”")
 
 
+_LOOK_BACK = 4000  # characters; no sentence is longer, and a long answer is not rescanned per quote
+
+
 def _sentence(text: str, start: int, end: int) -> str:
     """The sentence holding text[start:end], including a marker that trails the quote.
 
     A report may write `"quote". [S1]` — the period ends the sentence but not the
     citation, so punctuation and markers are consumed before the span is cut.
     """
-    left = 0
-    for match in BREAK_RE.finditer(text, 0, start):
+    left = max(0, start - _LOOK_BACK)
+    for match in BREAK_RE.finditer(text, left, start):
         left = match.end()
     right = end
     while right < len(text):
@@ -510,10 +540,11 @@ def _sentence(text: str, start: int, end: int) -> str:
 
 def _previous_sentence(text: str, start: int) -> str:
     """The sentence immediately before ``start`` (empty when there is none)."""
-    breaks = [match for match in BREAK_RE.finditer(text, 0, start)]
+    window = max(0, start - _LOOK_BACK)
+    breaks = [match for match in BREAK_RE.finditer(text, window, start)]
     if not breaks:
         return ""
-    begin = breaks[-2].end() if len(breaks) > 1 else 0
+    begin = breaks[-2].end() if len(breaks) > 1 else window
     return text[begin : breaks[-1].start()]
 
 
@@ -576,10 +607,14 @@ def _quote_problems(text: str, sources) -> list[str]:
     fabricated [S#] or an unknown URL either; those are checked independently in
     ``verify_citations``.
     """
-    problems: list[str] = []
+    return [problem for _, _, problem in _failed_quotes(text, sources)]
+
+
+def _failed_quotes(text: str, sources, start: int = 0):
+    """(match, cited a source, problem) for each quote that does not check out."""
     if not sources:
-        return problems  # ungrounded citations are already reported
-    for match in QUOTE_RE.finditer(text or ""):
+        return  # ungrounded citations are already reported
+    for match in QUOTE_RE.finditer(text or "", start):
         span = _quote_span(match)
         quote = _normalize_quote(span)
         if not quote:
@@ -597,12 +632,41 @@ def _quote_problems(text: str, sources) -> list[str]:
                 cited = sorted(r for r in extract_citations(prior) if 1 <= r <= len(sources))
         label = f'"{quote}"'
         if not cited:
-            problems.append(f"quote has no citation marker, cannot be checked against a source: {label}")
+            yield match, False, f"quote has no citation marker, cannot be checked against a source: {label}"
             continue
         if not _quote_grounded(quote, [sources[r - 1] for r in cited]):
             markers = ", ".join(f"[S{r}]" for r in cited)
-            problems.append(f"quote not found in cited source {markers}: {label}")
-    return problems
+            yield match, True, f"quote not found in cited source {markers}: {label}"
+
+
+# "[S1, abstract only]": a readable marker with a note inside. No digits allowed in the note,
+# so a garbled or invented source number is never tidied away.
+_NOTE_IN_MARKER_RE = re.compile(r"\[(S\d{1,3}(?:\s*,\s*S\d{1,3})*)\s*[,;:]\s*(?![^\]]*\b[Ss]\b)([A-Za-z][A-Za-z ,'-]*)\]")
+
+
+def flag_failed_quotes(text: str, sources) -> tuple[str, list[str]]:
+    """Take the quote marks off quotes that do not check out. Returns (text, those quotes).
+
+    No word is changed. A phrase pinned on a source that does not contain it is tagged
+    "(unverified)". A phrase with no source is the writer's own, so it only loses its marks.
+    """
+    text = _NOTE_IN_MARKER_RE.sub(r"[\1] (\2)", text)
+    failed: list[str] = []
+    place = 0  # everything before it is settled, because a change never affects earlier text
+    for _ in range(200):  # one at a time: removing a pair can change how later marks pair up
+        found = next(_failed_quotes(text, sources, place), None)
+        if found is None:
+            break
+        match, pinned, _problem = found
+        # The check reads a marker right after the quote. A reader also credits one later in the
+        # same sentence, so that counts as pinned too.
+        rest = re.split(r"[.!?](?:\s|$)|\n", text[match.end() :], maxsplit=1)[0]
+        pinned = pinned or bool(extract_citations(rest))
+        span = _quote_span(match)
+        failed.append(" ".join(span.split()))
+        place = match.start()
+        text = text[: match.start()] + span + (" (unverified)" if pinned else "") + text[match.end() :]
+    return text, failed
 
 
 def verify_citations(text: str, sources, require_citation: bool = True) -> list[str]:
