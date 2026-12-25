@@ -9,7 +9,7 @@ with Large Language Models," Stanford Oval Lab, NAACL 2024.
 **Reference implementation:** [stanford-oval/storm](https://github.com/stanford-oval/storm)
 **This adaptation:** [bmtrnavsky/storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline)
 
-Published evaluation numbers live in the README under Results. They come from the Co-STORM
+Published evaluation numbers live in `docs/reference.md` under Upstream results. They come from the Co-STORM
 paper, not from this repo, so they are not repeated or extended here.
 
 ## Core insight

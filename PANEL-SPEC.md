@@ -1,7 +1,7 @@
 # Storm Panel Spec v2: Human-in-the-Loop Perspective Panel
 
 **Status:** implemented in v0.4.0 (skill plus `storm_run_panel` tool); grounded runs since
-v0.6.0. Retrieval and a citation verifier are part of the loop: each seat retrieves its own
+v0.6.0. Retrieval and a citation verifier are part of the loop: each voice retrieves its own
 sources, cites them as `[S#]`, and the verifier checks every marker, URL, and quote
 against retrieved sources before you see the report. **Parent:** Stanford STORM (Shao et al., NAACL 2024)
 and Co-STORM (EMNLP 2024); the results in their papers are theirs, not this repo's.
@@ -255,8 +255,8 @@ model plus the merge, on top of the panel. Hermes plugin path only and unverifie
   skill at `skills/storm-fusion-research/SKILL.md`, method docs folded to references.
 - SKILL.md to Hermes HARDLINE: short description, human-first author, native tool names
   in backticks, no hardcoded model picks, no personal names in checkpoints.
-- Status: [x] plugin scaffold and tool shipped in v0.4.0. [ ] `hermes plugins validate` pass.
-  [ ] tagged release. [ ] catalog PR (category: tools). Tick these off as they land.
+- Listed in the Hermes plugin catalog (category: tools). The catalog pins a reviewed commit, so each new version
+  needs a catalog update. Installing by `owner/repo` gets the latest.
 - Not on Hermes: `docs/use-without-hermes.md` covers a copy-paste path and a standalone
   script (`run_panel.py`) that works with any OpenAI-compatible endpoint.
 

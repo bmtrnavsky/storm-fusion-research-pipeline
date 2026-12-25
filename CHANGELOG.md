@@ -2,7 +2,7 @@
 
 All notable changes to this project. Newest first.
 
-## 0.7.0 (proposed, not released)
+## 0.7.0 (2026-12-24)
 
 **Every voice does its own research again.** The method always said each seat runs its own searches. Since
 November 2026 the tool had pooled every search into one list and shown it to every model, so four models
