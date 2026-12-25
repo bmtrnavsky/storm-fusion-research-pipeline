@@ -40,8 +40,8 @@ Details: `PANEL-SPEC.md`.
 
 ## Grounding
 
-With retrieval on, each seat gets the top-k sources for its questions and cites them as
-`[S#]`. The verifier checks each report before you see it: markers resolve to
+With retrieval on, each voice picks its own searches, reads its own pages and cites them as
+`[S#]`. Voices never share a source list. The verifier checks each report before you see it: markers resolve to
 retrieved sources, URLs come from the retrieved set, and quotes align to retrieved
 text word for word. It advises on grounding; you make the call.
 

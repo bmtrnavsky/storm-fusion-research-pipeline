@@ -1,11 +1,11 @@
 # Use the panel without Hermes
 
-The prompts do not depend on Hermes. Hermes just gives you a tool that runs the fanout for
-you. Everything else (the seats, the judge, the four human gates) works anywhere. Pick the
+You can run your first panel right now with any chat assistant and no install. Hermes gives
+you a tool that runs the fanout for you. Everything else (the seats, the judge, the four human gates) works anywhere. Pick the
 path that matches how you work.
 
 `run_panel.py` carries the same grounding as the Hermes tool. With `--retrieval on` each
-seat searches the configured backend, must cite `[S#]`, and `citations.py` rejects the
+voice picks its own searches, reads only its own results, must cite `[S#]`, and `citations.py` rejects the
 report if a marker or URL does not resolve to a retrieved source. A quote that is not in its
 source loses its quotation marks and is tagged `(unverified)`. In the copy-paste
 path you are the verifier: the prompt asks for sources, and you open them.
@@ -128,6 +128,9 @@ model IDs your provider documents.
 export STORM_API_KEY=...        # or the env var named by --api-key-env
 python run_panel.py panel.json --base-url https://<your-provider>/v1 --out result.json
 ```
+
+To give every voice live research, set `STORM_SEARCH_PROVIDER` and `STORM_SEARCH_URL` first
+([search setup](reference.md#search-setup)).
 
 Any provider that speaks the OpenAI chat-completions format works, including hosted
 routers and local servers. Local servers usually need no key, and the script then sends no

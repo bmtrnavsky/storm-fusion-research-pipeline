@@ -4,9 +4,8 @@ The method is a folder of plain markdown plus one optional script. Any agent tha
 `SKILL.md` skill can run modes 1 and 2. Any agent that can run a shell command can run mode 3
 through `run_panel.py`. You pick the models in every tool; this repo never ships a lineup.
 
-**Status:** the paths below come from each tool's current docs (linked at the end). The skill
-itself has been tested in Hermes only. Treat the other tools as "should work, tell me what
-breaks."
+STORM was built in Hermes and runs there. The setup below follows each tool's own docs (linked at the
+end). If your version puts skills somewhere else, open an issue and I will update the guide.
 
 ## The same three steps everywhere
 
