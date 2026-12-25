@@ -1,4 +1,4 @@
-# Use it in Claude Code, Codex, OpenCode, OpenWork, and Pi
+# Use it in Claude Code, Codex, ChatGPT, Google Antigravity, OpenCode, OpenWork, and Pi
 
 The method is a folder of plain markdown plus one optional script. Any agent that can load a
 `SKILL.md` skill can run modes 1 and 2. Any agent that can run a shell command can run mode 3
@@ -23,7 +23,9 @@ end). If your version puts skills somewhere else, open an issue and I will updat
 | Tool | Skills folder | Project instructions | Mode 2 (parallel seats) | Mode 3 |
 |------|---------------|----------------------|--------------------------|--------|
 | Claude Code | `~/.claude/skills/` or `.claude/skills/` | `CLAUDE.md` | Subagents, one per seat | `run_panel.py` |
-| Codex | `~/.agents/skills/` or `.agents/skills/` | `AGENTS.md` | Subagents (TOML files in `.codex/agents/`) | `run_panel.py` |
+| Codex | `.agents/skills/` in the repo or `~/.agents/skills/` globally | `AGENTS.md` | One session per seat, or mode 3 | `run_panel.py` |
+| ChatGPT | `.agents/skills/` or `~/.agents/skills/` (local desktop/Codex filesystem); Skills sidebar and workspace Skills | Project instructions | Separate chats, or mode 3 | `run_panel.py` |
+| Google Antigravity | `.agents/skills/` in the workspace; `~/.gemini/config/skills/` or `~/.agents/skills/` globally (CLI also reads `~/.gemini/antigravity-cli/skills/` and `~/.gemini/skills/`) | `AGENTS.md` | One session per seat, or mode 3 | `run_panel.py` |
 | OpenCode | `.opencode/skills/`, `~/.config/opencode/skills/`, and it also reads the Claude and `.agents` paths | `AGENTS.md` | Subagents, but parallel runs are only documented for the built-in general one | `run_panel.py` |
 | OpenWork | Built on OpenCode, so use the OpenCode paths. Teams can also publish skills through OpenWork Den. | Same as OpenCode | Same as OpenCode | `run_panel.py` |
 | Pi | `~/.agents/skills/` or `.agents/skills/` | `AGENTS.md` under `~/.pi/agent/` | No native subagents; run mode 1, or use mode 3 | `run_panel.py` |
@@ -40,13 +42,40 @@ end). If your version puts skills somewhere else, open an issue and I will updat
 ## Codex
 
 - Put the skill folder in `.agents/skills/` in your repo, or `~/.agents/skills/` for everywhere.
-  Put "use the storm-fusion-research skill for panel research" in `AGENTS.md` if you want it
-  picked up without asking.
-- Mode 2: define a seat subagent as a TOML file in `.codex/agents/` and let Codex run them in
-  parallel. Each agent file can set its own `model`. Concurrency is capped in
-  `.codex/config.toml` under `[agents]` (`max_threads`).
-- Source note: these Codex details come from a third-party write-up, not OpenAI's own docs.
-  Check your installed version.
+  Codex scans `.agents/skills` from the working directory up to the repository root, supports
+  symlinked skill folders, and also reads admin skills from `/etc/codex/skills`. Put
+  "use the storm-fusion-research skill for panel research" in `AGENTS.md` if you want it picked
+  up without asking.
+- Mode 2: OpenAI's build-skills page does not document per-seat subagents. Run one session per
+  seat, or use `run_panel.py` below for a real multi-model fanout.
+- Source: [Build skills](https://learn.chatgpt.com/docs/build-skills) (ChatGPT and Codex).
+
+## ChatGPT
+
+- ChatGPT uses the same `SKILL.md` skill folder. For local use in the ChatGPT desktop app, copy
+  the folder to `.agents/skills/storm-fusion-research/` in the project or
+  `~/.agents/skills/storm-fusion-research/` for every project, then open **Skills** in the
+  sidebar. On the web, package it as a plugin so it can reach ChatGPT on web, desktop, and mobile.
+- Invoke it with `@storm-fusion-research` or ask for a storm panel. Standalone skills are for
+  the desktop app; bundled plugin skills are what travel to the web and mobile.
+- Mode 2: OpenAI's build-skills page does not document per-seat subagent fanout. Use separate
+  chats, or mode 3 with `run_panel.py` for a real multi-model run.
+- Source: [Build skills](https://learn.chatgpt.com/docs/build-skills).
+
+## Google Antigravity
+
+- Put the skill folder at `.agents/skills/storm-fusion-research/` in the workspace, or under
+  `~/.gemini/config/skills/storm-fusion-research/` for every workspace; Antigravity also reads
+  the cross-tool global path `~/.agents/skills/storm-fusion-research/`. The CLI additionally
+  reads `~/.gemini/antigravity-cli/skills/` and `~/.gemini/skills/`, and plugin skills come from
+  `~/.gemini/config/plugins/<plugin-folder>/skills/`.
+- Invoke it with `/storm-fusion-research` or let the agent pick it from the skill list.
+  Antigravity scans `.agents/skills/` in each parent folder up to the repository root and keeps
+  `.agent/skills/` as a legacy fallback.
+- Mode 2: the Antigravity skills page does not document parallel seat subagents; run one
+  session per seat, or use mode 3 with `run_panel.py`. Keep the skill split as `SKILL.md` plus
+  `references/` to stay inside its per-read and preload size limits.
+- Source: [Agent skills](https://antigravity.google/docs/skills).
 
 ## OpenCode
 
@@ -78,6 +107,15 @@ end). If your version puts skills somewhere else, open an issue and I will updat
 - Pi can switch models mid-session with `/model`, which suits mode 1 if you want a different
   brain per seat by hand.
 
+## Convert the repo to another tool's plugin format
+
+STORM ships as a Hermes plugin, but the portable part is the skill folder. To package the method for another tool:
+
+1. **Keep the skill folder.** Copy `skills/storm-fusion-research/` (`SKILL.md` and `references/`) as-is and keep the folder name matching the `name:` in the frontmatter.
+2. **Swap the Hermes tool names** in the instructions (`delegate_task`, `storm_run_panel`, `web_search`) for the tool's own equivalents. Keep the method, the gates, and the cast rules unchanged.
+3. **Use mode 3 for the panel run.** Write `panel.json` from the approved cast and run `python run_panel.py panel.json --dry-run`, then rerun with `--out`. This works in any tool that can run a shell command, even without subagents.
+4. **Wrap, don't fork.** Put that folder into the tool's plugin or skill format. The Hermes `plugin.yaml`, hooks, and settings are Hermes-specific and can be left out.
+
 ## Mode 3 from any tool: `run_panel.py`
 
 Ask the agent to write the panel file from the approved cast, run `--dry-run` first, then run
@@ -90,7 +128,8 @@ live run. See `docs/use-without-hermes.md` for the file format, flags, and cost 
 ## Sources
 
 - Claude Code: [Extend Claude Code](https://code.claude.com/docs/en/features-overview)
-- Codex: [Codex CLI customisation stack](https://codex.danielvaughan.com/2026/04/12/codex-cli-customisation-stack-unified-system/) (third party)
+- ChatGPT and Codex: [Build skills](https://learn.chatgpt.com/docs/build-skills)
+- Google Antigravity: [Agent skills](https://antigravity.google/docs/skills)
 - OpenCode: [Skills](https://opencode.ai/docs/skills), [Agents](https://opencode.ai/docs/agents)
 - OpenWork: [README](https://github.com/different-ai/openwork)
 - Pi: [Skills](https://pi.dev/docs/latest/skills), [overview](https://urandom.io/blog/2026-03-07-pi-dev-deep-dive)
