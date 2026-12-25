@@ -1,4 +1,4 @@
-# Storm Panel Spec v2: Human-in-the-Loop Perspective Panel
+# STORM Fusion Spec v2: Human-in-the-Loop Perspective Panel
 
 **Status:** implemented in v0.4.0 (skill plus `storm_run_panel` tool); grounded runs since
 v0.6.0. Retrieval and a citation verifier are part of the loop: each voice retrieves its own

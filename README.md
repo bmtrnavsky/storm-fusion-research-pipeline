@@ -1,6 +1,6 @@
-# STORM Panel: A Research Team for Your Hardest Questions
+# STORM Fusion: A STORM Research Panel for Your Hardest Questions
 
-![STORM Panel AI citation verifier](docs/social-preview.png)
+![STORM Fusion AI citation verifier](docs/social-preview.png)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
@@ -21,7 +21,7 @@ You make the decision. STORM makes sure you have heard the whole room first.
 ## Why people use it
 
 - **Independent research, not an echo.** Each voice picks its own searches and reads its own pages. In one
-  real run, 9 voices read 86 pages, and 82 of them were found by only one voice.
+  real run, 9 voices found 86 pages, and 82 of them were found by only one voice.
 - **Disagreement you can use.** The brief tells you who disagreed and why, in the model's own words. In
   that same run the panel split 5 to 4, which is worth knowing before you commit.
 - **Citations that get checked.** Code checks every source tag, link and quote against the pages that voice
@@ -174,7 +174,7 @@ model's word for it:
 | [Panel spec](PANEL-SPEC.md) | The full design, for people who want to know why |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
-STORM Panel is inspired by Stanford's STORM (Shao et al., NAACL 2024, "Assisting in Writing Wikipedia-like
+STORM Fusion is inspired by Stanford's STORM (Shao et al., NAACL 2024, "Assisting in Writing Wikipedia-like
 Articles from Scratch with Large Language Models"). Stanford's asks how to write the article. This one asks how
 to make the call. It is a separate build, not an implementation of theirs.
 

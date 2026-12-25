@@ -113,8 +113,8 @@ STORM ships as a Hermes plugin, but the portable part is the skill folder. To pa
 
 1. **Keep the skill folder.** Copy `skills/storm-fusion-research/` (`SKILL.md` and `references/`) as-is and keep the folder name matching the `name:` in the frontmatter.
 2. **Swap the Hermes tool names** in the instructions (`delegate_task`, `storm_run_panel`, `web_search`) for the tool's own equivalents. Keep the method, the gates, and the cast rules unchanged.
-3. **Use mode 3 for the panel run.** Write `panel.json` from the approved cast and run `python run_panel.py panel.json --dry-run`, then rerun with `--out`. This works in any tool that can run a shell command, even without subagents.
-4. **Wrap, don't fork.** Put that folder into the tool's plugin or skill format. The Hermes `plugin.yaml`, hooks, and settings are Hermes-specific and can be left out.
+3. **Get the mode 3 script.** `run_panel.py` is not in the skill folder. Clone the full repo, or copy `run_panel.py` together with every Python file it imports, directly or through another file: `run_panel.py`, `brief.py`, `citations.py`, `panel.py`, `parallel.py`, `research.py`, and `retrieval.py`. Write `panel.json` from the approved cast and run `python run_panel.py panel.json --dry-run`, then rerun with `--out`. Tested: `--dry-run` works from a clean folder holding only those seven files. This works in any tool that can run a shell command, even without subagents.
+4. **Wrap, don't fork.** Put that folder into the tool's plugin or skill format. The Hermes `plugin.yaml`, hooks, and settings are Hermes-specific and can be left out. Converting this repo to another tool's plugin format has not been tested.
 
 ## Mode 3 from any tool: `run_panel.py`
 

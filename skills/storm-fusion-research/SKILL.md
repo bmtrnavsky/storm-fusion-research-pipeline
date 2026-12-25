@@ -12,7 +12,7 @@ metadata:
     related_skills: [grounded-citations, arxiv]
 ---
 
-# Storm Panel Skill
+# STORM Fusion Skill
 
 One question, several seats, one judge, one human. A DC issue seats the associate, the
 supervisor, safety, and the customer. Same question, four truths. The judge synthesizes,
