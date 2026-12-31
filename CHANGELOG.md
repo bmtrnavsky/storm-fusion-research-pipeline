@@ -2,6 +2,12 @@
 
 All notable changes to this project. Newest first.
 
+## Unreleased
+
+- `run_panel.py` now reads a panel file or `--answers` file saved with a byte-order mark. Windows PowerShell and
+  older Notepad add one, and it used to stop the run with a raw traceback.
+- The README opens with a terminal demo. Every line is real output (see `docs/terminal-demo.md`).
+
 ## 0.7.0 (2026-12-24)
 
 **Every voice does its own research again.** The method always said each seat runs its own searches. Since
