@@ -511,7 +511,7 @@ def load_answers(path, topic, seats, voices, defaults, retrieval="auto"):
     words in the wrong voice's mouth. The file is untrusted: it cannot turn the citation check
     off, and every answer goes through that check again.
     """
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         saved = json.load(fh)
     try:
         return _read_answers(saved, topic, seats, voices, defaults, retrieval)
@@ -667,7 +667,7 @@ def main(argv=None):
     )
     args = ap.parse_args(argv)
 
-    with open(args.input, encoding="utf-8") as fh:
+    with open(args.input, encoding="utf-8-sig") as fh:
         spec = json.load(fh)
     try:
         topic, seats = spec["topic"], spec["seats"]

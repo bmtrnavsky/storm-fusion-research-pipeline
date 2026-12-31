@@ -1,11 +1,13 @@
 # STORM Panel: A Research Team for Your Hardest Questions
 
+![Terminal demo: a dry run shows the whole panel, 9 voice calls and 1 judge call, before anything is spent](docs/terminal-demo.gif)
+
 ![STORM Panel AI citation verifier](docs/social-preview.png)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
 [![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-850%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-852%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 **Ask one AI a hard question and you get one confident answer. STORM gets you a room full of
@@ -21,7 +23,7 @@ You make the decision. STORM makes sure you have heard the whole room first.
 ## Why people use it
 
 - **Independent research, not an echo.** Each voice picks its own searches and reads its own pages. In one
-  real run, 9 voices read 86 pages, and 82 of them were found by only one voice.
+  real run, 9 voices found 86 pages, and 82 of them were found by only one voice.
 - **Disagreement you can use.** The brief tells you who disagreed and why, in the model's own words. In
   that same run the panel split 5 to 4, which is worth knowing before you commit.
 - **Citations that get checked.** Code checks every source tag, link and quote against the pages that voice
