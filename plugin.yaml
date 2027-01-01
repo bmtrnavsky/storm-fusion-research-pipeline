@@ -1,5 +1,5 @@
 name: storm-fusion-research
-version: 0.7.0
+version: 0.7.1
 description: "Human-gated perspective-panel research: seats retrieve, cite, and verify, and every dissent reaches the report"
 author: Brad Trnavsky
 license: MIT
@@ -15,7 +15,7 @@ config_schema:
     type: str
     required: false
     label: Search provider
-    description: "searx | brave | ddg. Empty falls back to this profile's STORM_SEARCH_PROVIDER, else retrieval stays off."
+    description: "searx | brave | ddg. Empty falls back to this profile's STORM_SEARCH_PROVIDER, then to Hermes' own web tools."
   search_url:
     type: str
     required: false

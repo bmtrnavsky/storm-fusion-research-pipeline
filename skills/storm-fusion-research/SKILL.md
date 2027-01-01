@@ -92,7 +92,9 @@ GREENLIGHT shortcut: "greenlight" or "go" runs the cast as written.
 
 Mode 1: one model interviews each seat sequentially. Mode 2: one `delegate_task` subagent
 per seat, parallel, each briefed with its seat card only. Mode 3: call `storm_run_panel`
-with the topic, the seat cards, and the human-chosen lineup; each seat fans out across
+with the topic, the seat cards, the human-chosen lineup, and `retrieval: true` when the
+human wants web research (research is off by default; without it every claim is
+unverified); each seat fans out across
 the lineup, then one judge call reads every answer and writes a decision brief. The tool returns
 the brief, the path of an appendix file, and every raw answer in one round trip. Set `importance`
 to `quick`, `standard` or `deep` from what the decision is worth, and ask the human if you cannot
@@ -105,7 +107,7 @@ A MoA preset goes in the lineup as `provider: moa` with the preset name as `mode
 is refused, list the preset's reference models as separate slots instead. Lineups may differ
 per seat only by separate tool calls per seat group.
 
-In mode 3 every voice researches for itself: it picks its own searches and reads its own pages. Never
+In mode 3 with `retrieval: true`, every voice researches for itself: it picks its own searches and reads its own pages. Never
 collect sources for the panel or hand every voice the same list, because that makes the models agree. Put only
 the human's own facts in `context`. Count two calls per answer plus the judge, and tell the human that count,
 plus up to four searches per answer, before the run.

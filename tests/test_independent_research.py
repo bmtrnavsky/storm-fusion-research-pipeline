@@ -68,9 +68,18 @@ def go(host, **extra):
     return json.loads(panel.make_panel_handler(host)(args))
 
 
-def test_on_hermes_every_voice_researches_for_itself_by_default():
-    host = Host()
+def test_research_is_off_when_retrieval_is_omitted():
+    host = Host(answer=lambda s, m, t: "Fine.\nBOTTOM LINE: Yes.\nOBJECTIONS: none")
     res = go(host)
+    assert res["success"], res
+    assert res["retrieval"]["mode"] == "off"
+    assert not host.web and not host.of("plan")
+    assert "unverified" in host.of("answer")[0][3]
+
+
+def test_on_hermes_every_voice_researches_when_asked():
+    host = Host()
+    res = go(host, retrieval=True)
     assert res["success"], res
     assert len(host.of("plan")) == len(host.of("answer")) == 4 and len(host.of("judge")) == 1
     asked = {a["query"] for t, a in host.web if t == "web_search"}
@@ -78,9 +87,16 @@ def test_on_hermes_every_voice_researches_for_itself_by_default():
     assert sum(t == "web_extract" for t, _ in host.web) == 4
 
 
+def test_the_tool_description_says_research_is_opt_in():
+    described = panel.PANEL_TOOL_SCHEMA["parameters"]["properties"]["retrieval"]["description"]
+    assert "Off by default" in described
+    assert "2-4" in described and "one model call per answer" in described
+    assert "unverified" in described
+
+
 def test_a_voice_never_sees_what_another_voice_found():
     host = Host()
-    go(host)
+    go(host, retrieval=True)
     for _, seat, model, text in host.of("answer"):
         titles = re.findall(r"\[S\d+\] About (.+?) \u2014", text)
         assert sorted(titles) == sorted([f"{seat} {model} evidence", "common topic"])
@@ -89,7 +105,7 @@ def test_a_voice_never_sees_what_another_voice_found():
 
 def test_one_number_means_one_page_to_everyone():
     host = Host()
-    res = go(host)
+    res = go(host, retrieval=True)
     urls = {}
     for _, _, _, text in [*host.of("answer"), *host.of("judge")]:
         for n, url in re.findall(r"\[S(\d+)\] About .+? \u2014 (\S+)", text):
@@ -105,7 +121,7 @@ def test_citing_a_page_it_never_found_is_refused():
         mine = {int(n) for n in re.findall(r"\[S(\d+)\] About", text)}
         other = next(n for n in range(1, 6) if n not in mine)
         return f"It holds [S{other}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none"
-    res = go(Host(answer=answer))
+    res = go(Host(answer=answer), retrieval=True)
     assert res["code"] == "citation_mismatch" and "never shown" in res["error"]
 
 
@@ -113,14 +129,14 @@ def test_a_quote_from_someone_elses_page_loses_its_marks():
     def answer(seat, model, text):
         own = re.findall(rf"\[S(\d+)\] About {seat} {model}", text)[0]
         return f'It says "Full page of hr-m-b-evidence" [S{own}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none'
-    res = go(Host(answer=answer))
+    res = go(Host(answer=answer), retrieval=True)
     kept = {(r["seat"], r["model"].split("/")[-1]): bool(r.get("failed_quotes")) for r in res["seat_reports"]}
     assert kept == {("ops", "m-a"): True, ("ops", "m-b"): True, ("hr", "m-a"): True, ("hr", "m-b"): False}
 
 
 def test_the_judge_sees_only_cited_sources_in_short():
     host = Host()
-    go(host)
+    go(host, retrieval=True)
     prompt = host.of("judge")[0][3]
     assert prompt.count("] About ") == 4 and "About common topic" not in prompt
     assert "word word word" not in prompt
@@ -130,12 +146,12 @@ def test_the_judge_cannot_cite_a_page_no_answer_used():
     def judged(prompt):
         unused = next(n for n in range(1, 6) if f"[S{n}] About" not in prompt)
         return verdict(pros=[{"point": "Orders stop late.", "source": f"[S{unused}]"}])(prompt)
-    res = go(Host(judged=judged))
+    res = go(Host(judged=judged), retrieval=True)
     assert res["code"] == "citation_mismatch" and "never shown" in res["error"]
 
 
 def test_the_overlap_is_reported():
-    res = go(Host())
+    res = go(Host(), retrieval=True)
     assert res["retrieval"]["overlap"] == {"voices": 4, "pages": 5, "read_by_more_than_one": 1, "found_by_one_voice_only": 4}
     assert "4 voices found 5 different pages" in res["appendix"]
     research_part = res["appendix"].split("## What each voice looked up")[1]
@@ -143,13 +159,13 @@ def test_the_overlap_is_reported():
 
 
 def test_the_calls_are_counted():
-    res = go(Host())
+    res = go(Host(), retrieval=True)
     assert "Model calls: 9." in res["appendix"]
     assert sum(u["tokens"] for u in res["usage"]) == 8 * 10
 
 
 def test_page_text_does_not_flood_the_result():
-    res = go(Host())
+    res = go(Host(), retrieval=True)
     assert "word word word" not in json.dumps(res["retrieval"]) and "word word word" not in json.dumps(res["seat_reports"])
 
 
@@ -158,7 +174,7 @@ def test_what_the_human_said_reaches_every_voice_and_can_be_cited():
         assert "5-6 hours a week" in text
         return "He has little time [S1].\nBOTTOM LINE: Yes.\nOBJECTIONS: none"
     host = Host(answer=answer)
-    res = go(host, context="Brad has 5-6 hours a week.")
+    res = go(host, retrieval=True, context="Brad has 5-6 hours a week.")
     assert res["success"], res
     assert all("5-6 hours a week" in c[3] for c in host.calls)
     assert res["retrieval"]["overlap"]["pages"] == 5  # his facts are not research
@@ -166,20 +182,21 @@ def test_what_the_human_said_reaches_every_voice_and_can_be_cited():
 
 def test_a_voice_that_plans_nothing_is_told_about():
     res = go(Host(plan=lambda s, m: "I would rather not." if m == "m-a" else f"SEARCH: {s} {m} evidence",
-                  answer=lambda s, m, t: f"Fine [S{re.findall(r'.S(\d+). About', t)[0]}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none"))
+                  answer=lambda s, m, t: f"Fine [S{re.findall(r'.S(\d+). About', t)[0]}].\nBOTTOM LINE: Yes.\nOBJECTIONS: none"),
+             retrieval=True)
     assert res["success"], res
     assert "gave no searches, so code searched the topic" in res["appendix"]
 
 
 def test_a_voice_that_finds_nothing_stops_the_run():
     empty = Host(search=lambda a: json.dumps({"success": True, "data": {"web": []}}))
-    res = go(empty)
+    res = go(empty, retrieval=True)
     assert res["code"] == "retrieval_failed" and not empty.of("answer")
 
 
 def test_no_search_provider_says_so_before_any_answer():
     host = Host(search=lambda a: json.dumps({"success": False, "error": "No web search provider configured."}))
-    res = go(host)
+    res = go(host, retrieval=True)
     assert not res["success"] and "No web search provider" in res["error"] and not host.of("answer")
     assert "retrieval" in res["hint"]
 
@@ -189,7 +206,7 @@ def test_one_failed_search_or_unreadable_page_is_reported_not_hidden():
         if args["query"] == "common topic":
             return json.dumps({"success": False, "error": "rate limited"})
         return json.dumps({"success": True, "data": {"web": [{"title": f"About {args['query']}", "url": f"https://x.test/{args['query'].replace(' ', '-')}", "description": "d"}]}})
-    res = go(Host(search=search, extract=lambda a: json.dumps({"success": False, "error": "extract down"})))
+    res = go(Host(search=search, extract=lambda a: json.dumps({"success": False, "error": "extract down"})), retrieval=True)
     assert res["success"], res
     assert "rate limited" in res["appendix"] and "extract down" in res["appendix"]
 
@@ -201,7 +218,7 @@ def test_research_can_be_off():
 
 def test_with_the_brief_off_every_voice_still_researches():
     host = Host(judged=lambda p: {"seat_reports": [{"seat": "ops", "findings": "f"}], "synthesis": "ok", "contradictions": [], "unresolved": []})
-    res = go(host, brief=False)
+    res = go(host, retrieval=True, brief=False)
     assert res["success"], res
     assert len(host.of("plan")) == 4 and res["retrieval"]["overlap"]["pages"] == 5
 
@@ -345,7 +362,7 @@ def test_a_plain_context_without_web_tools_is_unchanged():
 
 def test_a_voice_weighs_both_sides_of_its_own_view_and_makes_its_own_call():
     host = Host()
-    go(host)
+    go(host, retrieval=True)
     for _, _, _, text in host.of("plan"):
         assert "the pros and the cons as this seat sees them" in text and "against your first" not in text
     for _, _, _, text in host.of("answer"):
@@ -354,7 +371,7 @@ def test_a_voice_weighs_both_sides_of_its_own_view_and_makes_its_own_call():
 
 def test_voices_are_asked_for_first_hand_evidence_but_not_told_where_to_look():
     host = Host()
-    go(host)
+    go(host, retrieval=True)
     for _, _, _, text in [*host.of("plan"), *host.of("answer")]:
         assert "first-hand" in text and "sells" in text
     assert all("Where you look is up to you" in c[3] for c in host.of("plan"))
@@ -375,7 +392,7 @@ def test_the_humans_facts_reach_everyone_when_research_is_off(tmp_path, monkeypa
 
 def test_voices_are_told_to_keep_the_humans_private_facts_out_of_searches():
     host = Host()
-    go(host, context="Client Acme Health had an outage.")
+    go(host, retrieval=True, context="Client Acme Health had an outage.")
     assert all("Never put names, figures or other private details from it into a search" in c[3] for c in host.of("plan"))
     told = panel.PANEL_TOOL_SCHEMA["parameters"]["properties"]["context"]["description"]
     assert "search" in told and "private" in told
@@ -384,7 +401,7 @@ def test_voices_are_told_to_keep_the_humans_private_facts_out_of_searches():
 def test_a_stuck_search_cannot_hold_the_run(monkeypatch):
     monkeypatch.setattr(research, "SEARCH_SECONDS", 0.2)
     done = threading.Event()
-    res = go(Host(search=lambda a: done.wait(5) and "{}"))
+    res = go(Host(search=lambda a: done.wait(5) and "{}"), retrieval=True)
     done.set()
     assert res["code"] == "retrieval_failed" and "took too long" in res["error"] and res["timing"]["total"] < 3
 
@@ -392,7 +409,7 @@ def test_a_stuck_search_cannot_hold_the_run(monkeypatch):
 def test_searching_stops_at_the_run_limit(tmp_path, monkeypatch, capsys):
     done = threading.Event()
     host = Host(search=lambda a: done.wait(5) and "{}")
-    res = go(host, max_minutes=0.01)  # 0.6 seconds, and the judge's share is kept back
+    res = go(host, retrieval=True, max_minutes=0.01)  # 0.6 seconds, and the judge's share is kept back
     assert not res["success"] and res["timing"]["total"] < 2
     monkeypatch.setattr(PerQuery, "search", lambda self, query, top_k=5: done.wait(5) and [])
     res, _ = cli(tmp_path, monkeypatch, capsys, "--max-minutes", "0.01")

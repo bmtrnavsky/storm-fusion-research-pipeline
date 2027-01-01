@@ -6,17 +6,17 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.7.0-orange.svg)](CHANGELOG.md)
-[![Tests](https://img.shields.io/badge/tests-852%20passing-brightgreen.svg)](tests)
+[![Version](https://img.shields.io/badge/version-0.7.1-orange.svg)](CHANGELOG.md)
+[![Tests](https://img.shields.io/badge/tests-856%20passing-brightgreen.svg)](tests)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 **Ask one AI a hard question and you get one confident answer. STORM gets you a room full of
 people who see it differently, and a decision brief you can read in a few minutes.**
 
 You pick the points of view, such as the customer, the supervisor, the skeptic and the person paying
-for it. You pick the AI models. Every one of them does its own research, reads its own sources and makes
-its own call. Then a separate judge model weighs all of it and hands you a recommendation, the pros and
-cons, and who disagreed and why.
+for it. You pick the AI models. With research turned on, every one of them does its own research, reads
+its own sources and makes its own call. Then a separate judge model weighs all of it and hands you a
+recommendation, the pros and cons, and who disagreed and why.
 
 You make the decision. STORM makes sure you have heard the whole room first.
 
@@ -119,7 +119,8 @@ Every brief comes in the same order, so you always know where to look:
 | 12 points of view, 4 models | the big one, where a missed angle is expensive | 97 |
 
 Points of view add angles, and models add independence. Use a different model as the judge so no model
-grades its own work. Every voice also runs a few searches of its own through your search provider. With
+grades its own work. Research is off by default in the Hermes tool: pass `retrieval: true` and every voice
+runs a few searches of its own through your search provider. With
 `run_panel.py`, `--dry-run` shows you the plan and the call count for free before you spend anything.
 
 There are lighter ways to run it too:

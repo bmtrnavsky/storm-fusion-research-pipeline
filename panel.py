@@ -602,10 +602,9 @@ PANEL_TOOL_SCHEMA = {
             "retrieval": {
                 "type": "boolean",
                 "description": (
-                    "On by default. Every voice picks its own searches, reads its own pages and answers from "
-                    "those alone, so the answers differ. It adds one model call and up to four searches per "
-                    "answer. false turns all research off, and every claim is then unverified. Only the human "
-                    "turns it off."
+                    "Off by default. Set true to turn research on: each voice then picks its own searches "
+                    "(2-4) and reads its own pages, so the answers differ. It adds one model call per answer. "
+                    "Absent or false means no research, and every claim is unverified."
                 ),
             },
             "context": {
@@ -708,7 +707,7 @@ def _hint(exc: Exception, lineup: list, judge: dict) -> str:
     text = str(exc).lower()
     if isinstance(exc, RetrievalError):
         return ("A voice could not research. Check that web search works in Hermes ('hermes tools'), or, if the human "
-                "agrees to answers with no sources, pass retrieval: false.")
+                "agrees to answers with no sources, leave retrieval off.")
     if isinstance(exc, RunTimeout):
         return "Nothing was swapped or skipped. See attempts for calls that were slow."
     if getattr(exc, "code", None) in ("model_swapped", "model_unavailable", "call_timeout"):
@@ -803,36 +802,38 @@ def make_panel_handler(ctx: Any):
             return _reply({"success": False, "error": str(exc), "code": exc.code})
 
         retriever = args.get("retriever")
-        retrieval_flag = args.get("retrieval")
+        asked = args.get("retrieval") is True
         context = " ".join(str(args.get("context") or "").split())
-        web = own.HermesWeb(ctx) if callable(getattr(ctx, "dispatch_tool", None)) else None
         # No voice ever sees another voice's sources, and there is no setting that changes that.
         reader = None
-        if web is not None and retriever is None and retrieval_flag is not False:
-            retriever = reader = web
-        elif retriever is None and retrieval_flag:
-            try:
-                retriever = make_retriever(
-                    provider=_search_setting(ctx, "search_provider", "STORM_SEARCH_PROVIDER"),
-                    url=_search_setting(ctx, "search_url", "STORM_SEARCH_URL"),
-                    api_key=_scoped_env(_SEARCH_KEY_ENV),
-                    cache_dir=_search_cache_dir(ctx),
-                )
-            except RetrievalError as exc:
-                return _reply(
-                    {"success": False, "error": redact(exc), "code": exc.code}
-                )
-            if retriever is None:
-                return _reply(
-                    {
-                        "success": False,
-                        "error": (
-                            "retrieval was requested but no search backend is configured "
-                            "(set STORM_SEARCH_PROVIDER and STORM_SEARCH_URL)"
-                        ),
-                        "code": "retrieval_not_configured",
-                    }
-                )
+        if retriever is None and asked:
+            provider = _search_setting(ctx, "search_provider", "STORM_SEARCH_PROVIDER")
+            web = own.HermesWeb(ctx) if callable(getattr(ctx, "dispatch_tool", None)) else None
+            if web is not None and (provider or "none").lower() in {"", "none", "off"}:
+                retriever = reader = web
+            else:
+                try:
+                    retriever = make_retriever(
+                        provider=provider,
+                        url=_search_setting(ctx, "search_url", "STORM_SEARCH_URL"),
+                        api_key=_scoped_env(_SEARCH_KEY_ENV),
+                        cache_dir=_search_cache_dir(ctx),
+                    )
+                except RetrievalError as exc:
+                    return _reply(
+                        {"success": False, "error": redact(exc), "code": exc.code}
+                    )
+                if retriever is None:
+                    return _reply(
+                        {
+                            "success": False,
+                            "error": (
+                                "retrieval was requested but no search backend is configured "
+                                "(set STORM_SEARCH_PROVIDER and STORM_SEARCH_URL)"
+                            ),
+                            "code": "retrieval_not_configured",
+                        }
+                    )
         retrieval_on = retriever is not None
 
         # Brief off keeps the old shape: one report per lineup slot, straight to the judge.

@@ -5,7 +5,7 @@ v0.6.0. Retrieval and a citation verifier are part of the loop: each voice retri
 sources, cites them as `[S#]`, and the verifier checks every marker, URL, and quote
 against retrieved sources before you see the report. **Parent:** Stanford STORM (Shao et al., NAACL 2024)
 and Co-STORM (EMNLP 2024); the results in their papers are theirs, not this repo's.
-**Repo:** `bmtrnavsky/storm-fusion-research-pipeline`. **Version:** 0.7.0.
+**Repo:** `bmtrnavsky/storm-fusion-research-pipeline`. **Version:** 0.7.1.
 
 ## Identity
 
@@ -177,9 +177,10 @@ Answers run `max_parallel` at a time (default 6, or a quarter of the answers whe
 16). `timing` in the result has the seconds for retrieval, answers, judge and total. After a failure,
 calls still waiting are not started.
 
-**Independent research.** Every voice researches for itself before it answers:
-one call to choose two to four searches, then code runs them. On Hermes that is `web_search`, and
-`web_extract` for the top five pages. Elsewhere it is the configured search backend, without whole pages. Code shows that voice at most ten sources. Pages share one numbering across the run, so
+**Independent research.** In the Hermes tool, research runs only when `retrieval: true` is passed; without
+it every claim is unverified. When it runs, every voice researches for itself before it answers:
+one call to choose two to four searches, then code runs them. On Hermes with no search provider configured
+that is `web_search`, and `web_extract` for the top five pages. With a provider configured, or elsewhere, it is the configured search backend, without whole pages. Code shows that voice at most ten sources. Pages share one numbering across the run, so
 `[S7]` is the same page everywhere, but a voice is shown only its own numbers and is refused if it cites
 another. The judge sees the sources the answers cited, in short, and may cite only those. `context` holds the
 human's own facts; it is `[S1]` for everyone and is not counted as research. The prompt

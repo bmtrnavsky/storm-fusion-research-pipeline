@@ -2,8 +2,13 @@
 
 All notable changes to this project. Newest first.
 
-## Unreleased
+## Unreleased (0.7.1)
 
+- The Hermes tool now honors the configured search provider (`search_provider`, `search_url`, `search_api_key`)
+  even when Hermes provides `dispatch_tool`. With no provider configured it keeps using Hermes' `web_search` and
+  `web_extract`. A misconfigured provider still fails closed without calling Hermes.
+- Web research is now opt-in in the Hermes tool. Pass `retrieval: true` to turn it on; absent or false means no
+  research, and every claim is marked unverified. `run_panel.py --retrieval auto` is unchanged.
 - `run_panel.py` now reads a panel file or `--answers` file saved with a byte-order mark. Windows PowerShell and
   older Notepad add one, and it used to stop the run with a raw traceback.
 - The README opens with a terminal demo. Every line is real output (see `docs/terminal-demo.md`).
