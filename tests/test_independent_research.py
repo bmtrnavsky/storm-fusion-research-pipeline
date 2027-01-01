@@ -91,6 +91,7 @@ def test_the_tool_description_says_research_is_opt_in():
     described = panel.PANEL_TOOL_SCHEMA["parameters"]["properties"]["retrieval"]["description"]
     assert "Off by default" in described
     assert "2-4" in described and "one model call per answer" in described
+    assert "configured search provider" in described and "snippets only" in described
     assert "unverified" in described
 
 

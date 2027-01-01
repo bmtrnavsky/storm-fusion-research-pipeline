@@ -602,9 +602,11 @@ PANEL_TOOL_SCHEMA = {
             "retrieval": {
                 "type": "boolean",
                 "description": (
-                    "Off by default. Set true to turn research on: each voice then picks its own searches "
-                    "(2-4) and reads its own pages, so the answers differ. It adds one model call per answer. "
-                    "Absent or false means no research, and every claim is unverified."
+                    "Off by default. Set true to turn research on: each voice then searches on its own "
+                    "(2-4 searches), so the answers differ. With Hermes' web tools it picks its own searches "
+                    "and reads its own pages, adding one model call per answer; with a configured search "
+                    "provider and one model per seat, code writes one search per seat and the voice sees "
+                    "snippets only. Absent or false means no research, and every claim is unverified."
                 ),
             },
             "context": {
@@ -760,8 +762,9 @@ def _reply(result: dict, **options: Any) -> str:
 
 def make_panel_handler(ctx: Any):
     """Build the ``storm_run_panel`` handler bound to this plugin's ctx."""
-
+    # Long because: the factory and handler closure share clock, budgets and partial seat_reports for fail-closed replies.
     def handler(args: dict, **kwargs) -> str:
+        # Long because: the closed-over run state must reach every early-return error path.
         try:
             topic = args["topic"]
             seats = args["seats"]
@@ -818,6 +821,7 @@ def make_panel_handler(ctx: Any):
                         url=_search_setting(ctx, "search_url", "STORM_SEARCH_URL"),
                         api_key=_scoped_env(_SEARCH_KEY_ENV),
                         cache_dir=_search_cache_dir(ctx),
+                        use_env=False,
                     )
                 except RetrievalError as exc:
                     return _reply(

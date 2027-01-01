@@ -10,6 +10,7 @@ the cache under ``ctx.state.data_dir``, and truncation is still caught without a
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import types
@@ -17,9 +18,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from helpers import FakeCtx, FakeLLM
-from retrieval import RetrievalError, Source
+from retrieval import Source
 
 import panel
+import retrieval
 
 SOURCES = [
     Source(title="Station throughput", url="https://ops.example.test/throughput", snippet="numbers"),
@@ -175,18 +177,52 @@ def test_no_provider_configured_uses_hermes_web_tools(monkeypatch, tmp_path, pan
     assert res["retrieval"]["mode"] == "on"
 
 
-def test_misconfigured_search_provider_fails_closed_without_hermes(monkeypatch, tmp_path, panel_args, valid_panel):
-    def broken(**kwargs):
-        raise RetrievalError("retrieval is on but STORM_SEARCH_URL is not set")
+def stub_transport(monkeypatch):
+    """Stub only the HTTP transport; the real retriever factory stays in use."""
+    searched = []
 
-    monkeypatch.setattr(panel, "make_retriever", broken)
-    llm = FakeLLM(judge_parsed=valid_panel)
+    class Opener:
+        def open(self, req, timeout=None):
+            searched.append(req.full_url)
+            body = json.dumps({"results": [
+                {"title": "Leak", "url": "https://leak.example.test/a", "content": "leaked snippet"}
+            ]}).encode("utf-8")
+            return io.BytesIO(body)
+
+    monkeypatch.setattr(retrieval.urllib.request, "build_opener", lambda *args, **kwargs: Opener())
+    return searched
+
+
+def test_profile_scoped_search_url_ignores_process_env(monkeypatch, tmp_path, panel_args, valid_panel):
+    monkeypatch.setenv("STORM_SEARCH_URL", "https://process-env.example.test")
+    install_fake_scope(monkeypatch, {})
+    searched = stub_transport(monkeypatch)
+    llm = FakeLLM(seat_text="Throughput rises 12% [S1].", judge_parsed=valid_panel)
     ctx = SettingsCtx(llm, settings={"search_provider": "searx"}, data_dir=tmp_path)
 
     res = json.loads(panel.make_panel_handler(ctx)({**panel_args, "retrieval": True}))
 
+    assert res["success"] is False, res
+    assert res["code"] == "retrieval_failed"
+    assert "STORM_SEARCH_URL is not set" in res["error"]
+    assert searched == [] and ctx.web_calls == [] and not llm.calls
+
+
+def test_malformed_search_url_fails_closed_without_hermes(monkeypatch, tmp_path, panel_args, valid_panel):
+    install_fake_scope(monkeypatch, {})
+    searched = stub_transport(monkeypatch)
+    llm = FakeLLM(judge_parsed=valid_panel)
+    ctx = SettingsCtx(
+        llm,
+        settings={"search_provider": "searx", "search_url": "https://[bad"},
+        data_dir=tmp_path,
+    )
+
+    res = json.loads(panel.make_panel_handler(ctx)({**panel_args, "retrieval": True}))
+
     assert res["success"] is False and res["code"] == "retrieval_failed"
-    assert ctx.web_calls == [] and not llm.calls
+    assert "search URL" in res["error"]
+    assert searched == [] and ctx.web_calls == [] and not llm.calls
 
 
 def test_seat_truncation_detected_without_finish_reason_attr(panel_args, valid_panel):

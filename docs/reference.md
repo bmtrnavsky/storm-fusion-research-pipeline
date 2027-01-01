@@ -40,9 +40,11 @@ seat then picks its own searches, reads its own pages, and answers from those al
 another voice found, and it may not cite it. With a search provider configured it searches through that
 backend; otherwise it uses Hermes' `web_search` and `web_extract`.
 
-- **Calls:** with research on, two per answer (choose searches, then answer) plus one judge. A 3 x 3 panel is 19 calls. A
-  12 x 4 panel is 97. Each voice also makes up to four searches and reads up to five pages, which your search
-  provider may charge for.
+- **Calls:** with Hermes' web tools, two per answer (choose searches, then answer) plus one judge. With a
+  configured search provider and one model per seat, code writes the search, so one call per answer plus the
+  judge. Each voice makes up to four searches (one when code writes it). With Hermes' web tools it also reads
+  up to five pages; with a configured search provider it gets search snippets only. Your search provider may
+  charge for its searches.
 - **Overlap is reported.** The appendix says how many pages only one voice found, and lists what every voice
   searched for and read.
 - **Facts from you** go in `context`. Every voice and the judge get them, with research on or off, and they do not
