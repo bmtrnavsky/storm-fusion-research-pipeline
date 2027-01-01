@@ -2,7 +2,7 @@
 
 All notable changes to this project. Newest first.
 
-## Unreleased (0.7.1)
+## 0.7.1 (2027-01-01)
 
 - The Hermes tool now honors the configured search provider (`search_provider`, `search_url`, `search_api_key`)
   even when Hermes provides `dispatch_tool`. With no provider configured it keeps using Hermes' `web_search` and
