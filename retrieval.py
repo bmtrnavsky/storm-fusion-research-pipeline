@@ -266,7 +266,10 @@ class HttpSearchRetriever:
     """SearXNG-compatible JSON search, or Brave's web-search API."""
 
     def __init__(self, url: str, provider: str = "searx", api_key: str = "", opener=None, timeout: float = 20.0):
-        parts = urllib.parse.urlsplit(url)
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError as exc:
+            raise RetrievalError(f"invalid search URL: {exc}") from None
         if parts.scheme not in {"https", "http"}:
             raise RetrievalError(f"refusing search URL scheme {parts.scheme!r}")
         if parts.scheme == "http" and not _loopback(parts.hostname or ""):
@@ -449,23 +452,28 @@ def make_retriever(
     api_key: str | None = None,
     cache_dir=None,
     ttl_seconds: int = 86400,
+    use_env: bool = True,
 ) -> Retriever | None:
-    """Build the configured retriever, or None when retrieval is off."""
-    provider = (provider or os.environ.get("STORM_SEARCH_PROVIDER") or "none").lower()
+    """Build the configured retriever, or None when retrieval is off.
+
+    ``use_env=False`` ignores process environment variables; the Hermes plugin
+    path supplies profile-scoped settings only.
+    """
+    provider = (provider or (os.environ.get("STORM_SEARCH_PROVIDER") if use_env else "") or "none").lower()
     if provider in {"", "none", "off"}:
         return None
     if provider not in {"searx", "brave", "generic", "ddg"}:
         raise RetrievalError(f"unknown search provider {provider!r} (searx|brave|ddg)")
-    api_key = api_key if api_key is not None else os.environ.get("STORM_SEARCH_API_KEY", "")
+    api_key = api_key if api_key is not None else (os.environ.get("STORM_SEARCH_API_KEY", "") if use_env else "")
     if provider == "ddg":
         inner = DuckDuckGoRetriever()
     else:
-        url = url or os.environ.get("STORM_SEARCH_URL")
+        url = url or (os.environ.get("STORM_SEARCH_URL") if use_env else None)
         if not url:
             raise RetrievalError("retrieval is on but STORM_SEARCH_URL is not set")
         inner = HttpSearchRetriever(url, provider="brave" if provider == "brave" else "searx", api_key=api_key)
     if cache_dir in {None, ""}:
-        cache_dir = os.environ.get("STORM_CACHE_DIR", ".storm-cache")
+        cache_dir = os.environ.get("STORM_CACHE_DIR", ".storm-cache") if use_env else ".storm-cache"
     if str(cache_dir).lower() in {"none", "off"}:
         return inner
     return CachedRetriever(inner, cache_dir=cache_dir, ttl_seconds=ttl_seconds)

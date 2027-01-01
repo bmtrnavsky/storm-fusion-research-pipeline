@@ -4,9 +4,10 @@ Every setting and rule in one place. New here? Start with the [README](../README
 
 ## Search setup
 
-On Hermes, voices use the web tools you already have, so there is nothing to set up.
+On Hermes, voices use the web tools you already have, so there is nothing to set up. If you set a
+search provider below, STORM uses that backend for research on Hermes too, instead of Hermes' web tools.
 
-To use a search backend of STORM's own (the command line, or a host with no web tools), set it per profile:
+To use a search backend of STORM's own (the command line, or on Hermes instead of its web tools), set it per profile:
 
 ```bash
 hermes plugins settings storm-fusion-research
@@ -27,26 +28,30 @@ The Brave key is the secret setting `search_api_key`, saved to this profile's `.
 as `STORM_SEARCH_API_KEY` and read through the profile secret scope. The provider
 and URL fall back to this profile's `STORM_SEARCH_PROVIDER` / `STORM_SEARCH_URL`
 when the setting is empty; the standalone `run_panel.py` keeps reading the plain
-environment. `--retrieval auto` (the default) turns retrieval on as soon as a provider
+environment. On the command line, `--retrieval auto` (the default) turns retrieval on as soon as a provider
 is set. Each search returns up to `--top-k` results (default 5), and results are cached
 in this profile's plugin data folder (`plugin-data/.../search-cache`) so a repeated
 query costs one search.
 
 ## Every voice does its own research
 
-A panel is only as diverse as what it reads. On Hermes, each model in each seat picks its own searches, reads
-its own pages with Hermes' `web_search` and `web_extract`, and answers from those alone. It never sees what
-another voice found, and it may not cite it. No setup is needed beyond the web tools you already use in Hermes.
+On Hermes, research is off by default: pass `retrieval: true` to the tool to turn it on. Each model in each
+seat then picks its own searches, reads its own pages, and answers from those alone. It never sees what
+another voice found, and it may not cite it. With a search provider configured it searches through that
+backend; otherwise it uses Hermes' `web_search` and `web_extract`.
 
-- **Calls:** two per answer (choose searches, then answer) plus one judge. A 3 x 3 panel is 19 calls. A
-  12 x 4 panel is 97. Each voice also makes up to four searches and reads up to five pages, which your search
-  provider may charge for.
+- **Calls:** with Hermes' web tools, two per answer (choose searches, then answer) plus one judge. With a
+  configured search provider and one model per seat, code writes the search, so one call per answer plus the
+  judge. Each voice makes up to four searches (one when code writes it). With Hermes' web tools it also reads
+  up to five pages; with a configured search provider it gets search snippets only. Your search provider may
+  charge for its searches.
 - **Overlap is reported.** The appendix says how many pages only one voice found, and lists what every voice
   searched for and read.
 - **Facts from you** go in `context`. Every voice and the judge get them, with research on or off, and they do not
   count as research. Voices are told to keep private details out of their searches, but code cannot guarantee it,
   so leave out client names and anything you would not type into a search engine.
-- `retrieval: false` turns research off. Every claim is then unverified.
+- `retrieval` is off by default. Pass `retrieval: true` to turn research on; absent or false means no
+  research and every claim is unverified.
 
 There is no shared list, on either path, and no setting that makes one. On the command line each model picks its
 own searches too, through the backend you configure. It gets that backend's search results, not whole pages.
